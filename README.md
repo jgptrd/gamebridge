@@ -1,0 +1,101 @@
+# Game wrapper genérico para macOS
+
+Corre juegos de Windows en un Mac con Apple Silicon construyendo una app nativa
+(`MiJuego.app`) con Wine (CrossOver open source) y los traductores de gráficos
+DXMT / D3DMetal. Generalización de
+[warframe-macos-wrapper](https://github.com/jgptrd/warframe-macos-wrapper):
+donde aquel solo instalaba Warframe, este acepta cualquier juego.
+
+> **No oficial.** Correr juegos por Wine no está soportado por sus publishers.
+> Úsalo solo con juegos que te pertenecen (comprados o gratuitos de fuentes
+> oficiales). Los juegos con anti-cheat de kernel (EasyAntiCheat, BattlEye,
+> Vanguard) no funcionan bajo Wine.
+
+## Requisitos
+
+- Mac con Apple Silicon (M1 o posterior). Intel sin probar.
+- macOS 14.6 o posterior.
+- Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
+- Espacio libre: el tamaño del juego más ~3 GB.
+
+## Uso
+
+Dos modos, según lo que tengas:
+
+**1. Juego ya instalado** (una carpeta "portable" con el `.exe` y sus datos,
+por ejemplo copiada de un PC con Windows):
+
+```bash
+./install.sh --name "Mi Juego" --game-dir ~/ruta/al/juego --exe MiJuego.exe
+```
+
+Si omites `--exe`, el script intenta detectar el ejecutable del juego (ignora
+`UnityCrashHandler`, redistributables, etc.).
+
+**2. Instalador** (`.exe` o `.msi`, por ejemplo un instalador offline de GOG o
+`SteamSetup.exe` para luego bajar tus juegos de Steam):
+
+```bash
+./install.sh --name "Mi Juego" --installer ~/Downloads/setup_mi_juego.exe
+```
+
+El instalador se ejecuta con su interfaz dentro del wrapper; haz clic como en
+Windows. Al terminar, el script detecta el `.exe` instalado (o fíjalo con
+`tools/set-exe.sh`).
+
+Opciones útiles (`./install.sh --help` las lista todas):
+
+| Opción | Para qué |
+|---|---|
+| `--renderer d3dmetal` | D3DMetal de Apple (DirectX 11/12) en vez de DXMT |
+| `--sandbox` | Quita la unidad `Z:` — el juego no ve los archivos del Mac |
+| `--hud` | Contador de FPS (Metal HUD) |
+| `--args "-windowed"` | Argumentos de línea de comandos para el juego |
+| `--skip-install` | Solo construye el wrapper vacío |
+
+## Herramientas
+
+```bash
+tools/status.sh   --name "Mi Juego"              # motor, backend, exe, tamaño, logs
+tools/renderer.sh --name "Mi Juego" d3dmetal     # cambiar backend (dxmt | d3dmetal | dxvk)
+tools/hud.sh      --name "Mi Juego" on           # contador de FPS
+tools/set-exe.sh  --name "Mi Juego"              # listar/cambiar el .exe que corre la app
+tools/perf.sh     --name "Mi Juego"              # CPU/RAM del juego en vivo (--log guarda historial)
+tools/game-log.sh --name "Mi Juego" show         # logs del propio juego (list | show | follow)
+tools/vcredist.sh --name "Mi Juego"              # instalar el runtime VC++ oficial de Microsoft
+tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. en el prefix
+./uninstall.sh    --name "Mi Juego"              # a la Papelera (--delete para borrar)
+```
+
+## Consejos
+
+- **Pantalla completa exclusiva** suele fallar con DXMT; usa ventana o
+  borderless en las opciones del propio juego.
+- **DXMT** (default) hace stutter las primeras partidas mientras compila
+  shaders; después los cachea. **D3DMetal** con DirectX 12 igual.
+- Si el juego no abre, mira el log que indica `tools/status.sh` y prueba
+  `tools/vcredist.sh` (falta de VC++ runtime es la causa más común) o cambia
+  de renderer.
+- Los datos del juego viven **dentro** de la app
+  (`Contents/SharedSupport/prefix/drive_c/Games/...`). Los limpiadores no
+  deben tocarlos; si usas [Mole](https://mole.fit), el instalador añade las
+  exclusiones solo.
+
+## Seguridad
+
+- El template de Sikarugir y el motor Wine se descargan de sus releases
+  oficiales en GitHub, con versión fijada y checksum SHA-256 verificado.
+- Este proyecto no redistribuye nada de terceros: solo scripts.
+- Ejecuta únicamente juegos e instaladores de origen confiable: bajo Wine un
+  `.exe` tiene acceso a tus archivos del Mac (la unidad `Z:`). `--sandbox` lo
+  limita, pero no sustituye el criterio sobre qué ejecutas.
+
+## Créditos
+
+Basado en el trabajo de [Sikarugir](https://github.com/Sikarugir-App) (Gcenx y
+colaboradores), [CodeWeavers](https://www.codeweavers.com/) y el proyecto
+[Wine](https://www.winehq.org/), [DXMT](https://github.com/3Shain/dxmt) de
+3Shain, D3DMetal de Apple (Game Porting Toolkit) y MoltenVK de Khronos Group.
+Scripts bajo licencia MIT ([LICENSE](LICENSE)); los componentes de terceros se
+descargan de sus autores al instalar. Escrito con ayuda de
+[Claude Code](https://claude.com/claude-code).
