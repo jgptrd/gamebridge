@@ -159,6 +159,32 @@ find_game_exes() {
     awk '{ print gsub("/","/"), $0 }' | sort -n | cut -d' ' -f2-
 }
 
+# Unreal Engine games: the small bootstrap exe in the game's root fails its
+# VC++ runtime check under Wine even when the runtime is installed, so run the
+# Shipping exe directly. The game itself still needs the runtime (install_vcredist).
+find_ue_shipping_exe() {
+  find "$1" -type f -iname '*-Shipping.exe' -path '*/Binaries/Win64/*' 2>/dev/null | head -n 1
+}
+
+# Microsoft's official short link to the current VC++ x64 redistributable.
+VCREDIST_URL="https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+install_vcredist() {
+  local work exe
+  work="$(mktemp -d "${TMPDIR:-/tmp}/gw.XXXXXX")"
+  exe="$work/vc_redist.x64.exe"
+  info "Downloading vc_redist.x64.exe from $VCREDIST_URL (~25 MB)"
+  curl -fL --retry 3 --progress-bar -o "$exe" "$VCREDIST_URL" || { rm -rf "$work"; die "Download failed: $VCREDIST_URL"; }
+  is_pe_exe "$exe" || { rm -rf "$work"; die "The download is not a Windows executable."; }
+  cp "$exe" "$PFX/drive_c/vc_redist.x64.exe"
+  info "Installing the Visual C++ runtime (silent, about a minute)"
+  run_wine 'C:\vc_redist.x64.exe' /install /quiet /norestart >/dev/null 2>&1 || true
+  wineserver_wait >/dev/null 2>&1 || true
+  rm -f "$PFX/drive_c/vc_redist.x64.exe"
+  rm -rf "$work"
+  ok "Visual C++ runtime installed"
+}
+
 anticheat_warn() {
   if find "$1" -maxdepth 3 \( -iname '*EasyAntiCheat*' -o -iname '*BattlEye*' \) -print -quit 2>/dev/null | grep -q .; then
     warn "This game ships EasyAntiCheat/BattlEye. Kernel anti-cheat does not work under Wine; online modes will likely fail."

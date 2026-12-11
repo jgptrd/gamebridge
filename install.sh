@@ -75,12 +75,19 @@ MODES=0
 [ "$SKIP_INSTALL" = 1 ] && MODES=$((MODES + 1))
 [ "$MODES" = 1 ] || die "Pick exactly one of --game-dir, --installer or --skip-install (see --help)."
 
+UE_GAME=0
 if [ -n "$GAME_DIR" ]; then
   [ -d "$GAME_DIR" ] || die "No such folder: $GAME_DIR"
   GAME_DIR="$(cd "$GAME_DIR" && pwd)"
+  UE_SHIPPING="$(find_ue_shipping_exe "$GAME_DIR" || true)"
+  [ -n "$UE_SHIPPING" ] && UE_GAME=1
   if [ -n "$GAME_EXE" ]; then
     [ -f "$GAME_DIR/$GAME_EXE" ] || die "No such file: $GAME_DIR/$GAME_EXE (give --exe relative to --game-dir)"
     is_pe_exe "$GAME_DIR/$GAME_EXE" || die "$GAME_EXE is not a Windows executable."
+  elif [ "$UE_GAME" = 1 ]; then
+    # Unreal Engine: skip the root bootstrap (its runtime check fails under
+    # Wine) and run the Shipping executable directly.
+    GAME_EXE="${UE_SHIPPING#"$GAME_DIR/"}"
   else
     GAME_EXE="$(find_game_exes "$GAME_DIR" | head -n 1 || true)"
     [ -n "$GAME_EXE" ] || die "No .exe found in $GAME_DIR. Point --exe at the game's executable."
@@ -139,6 +146,8 @@ This will:
   • build $APP_PATH
 EOF
 [ -n "$GAME_DIR" ]  && echo "  • copy $GAME_DIR (~${GAME_GB} GB) into it and set it to run $GAME_EXE"
+[ "$UE_GAME" = 1 ]  && echo "  • install Microsoft's Visual C++ runtime (vc_redist.x64.exe, ~25 MB from aka.ms),
+    which Unreal Engine games need"
 [ -n "$INSTALLER" ] && echo "  • run $(basename "$INSTALLER") inside it (its windows will open; click through them)"
 [ "$SANDBOX" = 1 ]  && echo "  • remove the Z: drive, so the game cannot see the Mac's files"
 echo
@@ -196,6 +205,10 @@ if [ -n "$GAME_DIR" ]; then
   PROGRAM="/Games/$APP_NAME/$GAME_EXE"
   set_program "$PROGRAM"
   ok "Game at C:\\Games\\$APP_NAME, runs ${GAME_EXE}"
+  if [ "$UE_GAME" = 1 ]; then
+    note "Unreal Engine game detected: using the Shipping exe and installing the VC++ runtime."
+    install_vcredist
+  fi
 elif [ -n "$INSTALLER" ]; then
   step "Running the installer (click through its windows; close it when it finishes)"
   INST_NAME="$(basename "$INSTALLER")"

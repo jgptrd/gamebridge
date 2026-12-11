@@ -75,6 +75,11 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
 
 ## Consejos
 
+- **Juegos Unreal Engine**: se detectan solos. El instalador apunta la app al
+  ejecutable real (`...-Shipping.exe`) — el lanzador pequeño de la raíz falla
+  su verificación de VC++ bajo Wine aunque todo esté instalado — e instala el
+  runtime de VC++ desde el enlace oficial de Microsoft automáticamente.
+
 - **Pantalla completa exclusiva** suele fallar con DXMT; usa ventana o
   borderless en las opciones del propio juego.
 - **DXMT** (default) hace stutter las primeras partidas mientras compila
