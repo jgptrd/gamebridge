@@ -20,7 +20,13 @@ donde aquel solo instalaba Warframe, este acepta cualquier juego.
 
 ## Uso
 
-Dos modos, según lo que tengas:
+**La forma fácil:** haz doble clic en **`Setup Game.command`**. Un asistente con
+diálogos de macOS (en español o inglés según el idioma del Mac) te pregunta si
+partes de un instalador o de una carpeta de juego, el nombre, los gráficos, el
+FPS counter y el aislamiento, y corre la instalación. Si macOS dice que no puede
+abrir un archivo descargado de internet, clic derecho → **Abrir** una vez.
+
+**Desde la terminal**, dos modos según lo que tengas:
 
 **1. Juego ya instalado** (una carpeta "portable" con el `.exe` y sus datos,
 por ejemplo copiada de un PC con Windows):
