@@ -31,15 +31,12 @@ aparece en la lista con su botón **Jugar** y un menú para cambiar de gráficos
 instalar el runtime de VC++ o desinstalar a la Papelera. En español o inglés
 según el idioma del Mac.
 
-Para construirla (una sola vez, necesita las Command Line Tools de Apple):
-
-```bash
-./app/build-app.sh
-```
-
-y abre `GameBridge.app` (la primera vez: clic derecho → **Abrir**, por
-Gatekeeper). También existe **`Setup GameBridge.command`**: el mismo asistente
-de instalación pero con diálogos nativos, sin compilar nada.
+**Para usarla:** descarga `GameBridge.app.zip` del
+[último release](https://github.com/jgptrd/gamebridge/releases/latest),
+descomprímelo y abre la app (la primera vez: clic derecho → **Abrir**, por
+Gatekeeper). O constrúyela tú mismo con `./app/build-app.sh` (necesita las
+Command Line Tools de Apple). También existe **`Setup GameBridge.command`**:
+el mismo asistente de instalación pero con diálogos nativos, sin compilar nada.
 
 ## Desde la terminal (opcional)
 
