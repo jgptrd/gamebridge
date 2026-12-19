@@ -19,15 +19,32 @@ instalan en `~/Applications/GameBridge`.
 - Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Espacio libre: el tamaño del juego más ~3 GB.
 
-## Uso
+## La app
 
-**La forma fácil:** haz doble clic en **`Setup GameBridge.command`**. Un asistente con
-diálogos de macOS (en español o inglés según el idioma del Mac) te pregunta si
-partes de un instalador o de una carpeta de juego, el nombre, los gráficos, el
-FPS counter y el aislamiento, y corre la instalación. Si macOS dice que no puede
-abrir un archivo descargado de internet, clic derecho → **Abrir** una vez.
+![GameBridge](docs/img/gamebridge-app.png)
 
-**Desde la terminal**, dos modos según lo que tengas:
+Todo se hace desde **GameBridge.app**, sin terminal: eliges un instalador
+(`.exe`/`.msi`) o la carpeta de un juego portable, le pones nombre, eliges los
+gráficos y pulsas **Instalar** — el progreso se ve en vivo. Cada juego instalado
+aparece en la lista con su botón **Jugar** y un menú para cambiar de gráficos
+(DXMT / D3DMetal), encender el contador de FPS, ver el estado y los logs,
+instalar el runtime de VC++ o desinstalar a la Papelera. En español o inglés
+según el idioma del Mac.
+
+Para construirla (una sola vez, necesita las Command Line Tools de Apple):
+
+```bash
+./app/build-app.sh
+```
+
+y abre `GameBridge.app` (la primera vez: clic derecho → **Abrir**, por
+Gatekeeper). También existe **`Setup GameBridge.command`**: el mismo asistente
+de instalación pero con diálogos nativos, sin compilar nada.
+
+## Desde la terminal (opcional)
+
+Todo lo de la app también está disponible como comandos, para scripts o usuarios
+avanzados. Dos modos según lo que tengas:
 
 **1. Juego ya instalado** (una carpeta "portable" con el `.exe` y sus datos,
 por ejemplo copiada de un PC con Windows):
