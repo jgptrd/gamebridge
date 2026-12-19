@@ -1,5 +1,7 @@
 # GameBridge
 
+<img src="docs/img/logo.png" alt="GameBridge" width="128" align="right">
+
 **El puente de juegos de Windows para macOS.** Corre juegos de Windows en un Mac
 con Apple Silicon construyendo una app nativa (`MiJuego.app`) con Wine (CrossOver
 open source) y los traductores de gráficos DXMT / D3DMetal. Generalización de

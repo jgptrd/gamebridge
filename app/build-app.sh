@@ -25,6 +25,7 @@ swiftc -O -parse-as-library \
 echo "Bundling scripts..."
 cp "$ROOT/install.sh" "$ROOT/uninstall.sh" "$APP/Contents/Resources/scripts/"
 cp -R "$ROOT/lib" "$ROOT/tools" "$APP/Contents/Resources/scripts/"
+[ -f "$ROOT/app/assets/AppIcon.icns" ] && cp "$ROOT/app/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -38,6 +39,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>$MACOS_MIN</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
   <key>NSHighResolutionCapable</key><true/>
