@@ -29,8 +29,9 @@ Todo se hace desde **GameBridge.app**, sin terminal: eliges un instalador
 (`.exe`/`.msi`) o la carpeta de un juego portable, le pones nombre, eliges los
 gráficos y pulsas **Instalar** — el progreso se ve en vivo. Cada juego instalado
 aparece en la lista con su botón **Jugar** y un menú para cambiar de gráficos
-(DXMT / D3DMetal), encender el contador de FPS, ver el estado y los logs,
-instalar el runtime de VC++ o desinstalar a la Papelera. En español o inglés
+(DXMT / D3DMetal / DXVK), encender el contador de FPS, cambiar el ícono, ver el
+estado y los logs, instalar el runtime de VC++ o desinstalar a la Papelera.
+El instalador toma automáticamente el ícono que trae el `.exe` del juego. En español o inglés
 según el idioma del Mac.
 
 **Para usarla:** descarga `GameBridge.app.zip` del
@@ -84,6 +85,7 @@ tools/status.sh   --name "Mi Juego"              # motor, backend, exe, tamaño,
 tools/renderer.sh --name "Mi Juego" d3dmetal     # cambiar backend (dxmt | d3dmetal | dxvk)
 tools/hud.sh      --name "Mi Juego" on           # contador de FPS
 tools/set-exe.sh  --name "Mi Juego"              # listar/cambiar el .exe que corre la app
+tools/icon.sh     --name "Mi Juego" from-exe     # ícono desde el .exe (o pásale una imagen)
 tools/perf.sh     --name "Mi Juego"              # CPU/RAM del juego en vivo (--log guarda historial)
 tools/game-log.sh --name "Mi Juego" show         # logs del propio juego (list | show | follow)
 tools/vcredist.sh --name "Mi Juego"              # instalar el runtime VC++ oficial de Microsoft

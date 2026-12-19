@@ -223,6 +223,12 @@ struct ContentView: View {
                                 Button(t("Encender", "On")) { tool(game, "tools/hud.sh", ["on"]) }
                                 Button(t("Apagar", "Off")) { tool(game, "tools/hud.sh", ["off"]) }
                             }
+                            Menu(t("Ícono", "Icon")) {
+                                Button(t("Usar el del juego (.exe)", "Use the game's (.exe)")) {
+                                    tool(game, "tools/icon.sh", ["from-exe"]) { games = installedGames() }
+                                }
+                                Button(t("Elegir imagen…", "Choose image…")) { pickIcon(game) }
+                            }
                             Button(t("Ver log del juego", "View game log")) { tool(game, "tools/game-log.sh", ["show"], info: true) }
                             Button(t("Instalar runtime VC++ (si el juego no abre)",
                                      "Install VC++ runtime (if the game won't open)")) { tool(game, "tools/vcredist.sh", []) }
@@ -287,7 +293,17 @@ struct ContentView: View {
                    script: "install.sh", args: args)
     }
 
-    func tool(_ game: Game, _ script: String, _ extra: [String], info: Bool = false) {
+    func pickIcon(_ game: Game) {
+        let p = NSOpenPanel()
+        p.title = t("Elige una imagen para el ícono", "Choose an image for the icon")
+        p.canChooseDirectories = false
+        if p.runModal() == .OK, let u = p.url {
+            tool(game, "tools/icon.sh", [u.path]) { games = installedGames() }
+        }
+    }
+
+    func tool(_ game: Game, _ script: String, _ extra: [String], info: Bool = false,
+              onDone: (() -> Void)? = nil) {
         let args = ["--name", game.id] + extra
         if info {
             // Short read-only tools: capture quietly and show as text
@@ -305,7 +321,7 @@ struct ContentView: View {
             infoText = out.isEmpty ? t("(sin salida)", "(no output)") : out
         } else {
             showTask = true
-            runner.run(title: game.id + " — " + script, script: script, args: args)
+            runner.run(title: game.id + " — " + script, script: script, args: args, onDone: onDone)
         }
     }
 

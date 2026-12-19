@@ -245,6 +245,11 @@ fi
 
 # 6 ---------------------------------------------------------------------------
 step "Applying settings"
+if [ -n "${PROGRAM:-}" ]; then
+  if "$ROOT/tools/icon.sh" from-exe --name "$APP_NAME" --dir "$APP_DIR" >>"$INSTALL_LOG" 2>&1; then
+    ok "App icon taken from the game's exe"
+  fi
+fi
 set_renderer "$RENDERER"
 ok "Graphics: $(renderer_label "$RENDERER")"
 plist_set_int METAL_HUD "$HUD"
