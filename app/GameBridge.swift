@@ -169,7 +169,8 @@ struct ContentView: View {
                     Picker(t("Gráficos:", "Graphics:"), selection: $renderer) {
                         Text(t("DXMT (recomendado)", "DXMT (recommended)")).tag("dxmt")
                         Text("D3DMetal").tag("d3dmetal")
-                    }.frame(maxWidth: 240)
+                        Text(t("DXVK (juegos viejos, DX 8/9/10)", "DXVK (older games, DX 8/9/10)")).tag("dxvk")
+                    }.frame(maxWidth: 280)
                 }
                 HStack(spacing: 16) {
                     Toggle(t("Contador de FPS", "FPS counter"), isOn: $hud)
@@ -216,6 +217,7 @@ struct ContentView: View {
                             Menu(t("Gráficos", "Graphics")) {
                                 Button("DXMT") { tool(game, "tools/renderer.sh", ["dxmt"]) }
                                 Button("D3DMetal") { tool(game, "tools/renderer.sh", ["d3dmetal"]) }
+                                Button(t("DXVK (juegos viejos)", "DXVK (older games)")) { tool(game, "tools/renderer.sh", ["dxvk"]) }
                             }
                             Menu(t("Contador de FPS", "FPS counter")) {
                                 Button(t("Encender", "On")) { tool(game, "tools/hud.sh", ["on"]) }

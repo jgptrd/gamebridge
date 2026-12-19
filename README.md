@@ -69,6 +69,7 @@ Opciones útiles (`./install.sh --help` las lista todas):
 | Opción | Para qué |
 |---|---|
 | `--renderer d3dmetal` | D3DMetal de Apple (DirectX 11/12) en vez de DXMT |
+| `--renderer dxvk` | DXVK (DirectX 8/9/10 → Vulkan), para juegos viejos |
 | `--sandbox` | Quita la unidad `Z:` — el juego no ve los archivos del Mac |
 | `--hud` | Contador de FPS (Metal HUD) |
 | `--args "-windowed"` | Argumentos de línea de comandos para el juego |
