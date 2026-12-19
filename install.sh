@@ -1,5 +1,5 @@
 #!/bin/bash
-# Generic Windows-game wrapper for macOS: builds <Name>.app from Sikarugir's
+# GameBridge — Windows games bridge for macOS: builds <Name>.app from Sikarugir's
 # template and a CrossOver-based Wine engine, then puts a game inside it,
 # either by copying an already-installed game folder or by running its installer.
 #
@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<EOF
-Generic Windows-game wrapper for macOS (v$GW_VERSION)
+GameBridge — Windows games bridge for macOS (v$GW_VERSION)
 
 Usage:
   ./install.sh --name NAME --game-dir DIR [--exe FILE.exe]    # copy an installed (portable) game
@@ -108,7 +108,7 @@ ENGINE_TARBALL="$SIKARUGIR_SUPPORT/Engines/$ENGINE_NAME.tar.xz"
 STEP_TOTAL=6
 [ "$SKIP_INSTALL" = 1 ] && STEP_TOTAL=5
 
-printf '%sGeneric Windows-game wrapper for macOS%s v%s\n' "$C_BOLD" "$C_OFF" "$GW_VERSION"
+printf '%sGameBridge — Windows games bridge for macOS%s v%s\n' "$C_BOLD" "$C_OFF" "$GW_VERSION"
 note "Running Windows games through Wine is unsupported by their publishers. Only use games you own."
 
 # 1 ---------------------------------------------------------------------------

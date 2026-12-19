@@ -15,7 +15,7 @@ t() { if [ "$ES" = 1 ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 dlg() { osascript -e "$1" 2>/dev/null; }
 bye() { echo; echo "$(t 'Instalación cancelada. No se cambió nada.' 'Setup cancelled. Nothing was changed.')"; exit 0; }
 
-TITLE=$(t 'Juegos de Windows en macOS' 'Windows games on macOS')
+TITLE=$(t 'GameBridge — Juegos de Windows en macOS' 'GameBridge — Windows games on macOS')
 
 # 1. Welcome
 dlg "display dialog \"$(t \
@@ -118,6 +118,6 @@ else
 fi
 
 dlg "display dialog \"$(t \
-  'Instalación terminada. Abre la app desde Finder → tu carpeta de usuario → Applications → Sikarugir.' \
-  'Setup finished. Open the app from Finder → your home folder → Applications → Sikarugir.')\" \
+  'Instalación terminada. Abre la app desde Finder → tu carpeta de usuario → Applications → GameBridge.' \
+  'Setup finished. Open the app from Finder → your home folder → Applications → GameBridge.')\" \
   with title \"$TITLE\" buttons {\"OK\"} default button 1 with icon note" >/dev/null || true

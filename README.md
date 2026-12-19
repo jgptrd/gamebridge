@@ -1,10 +1,11 @@
-# Game wrapper genérico para macOS
+# GameBridge
 
-Corre juegos de Windows en un Mac con Apple Silicon construyendo una app nativa
-(`MiJuego.app`) con Wine (CrossOver open source) y los traductores de gráficos
-DXMT / D3DMetal. Generalización de
+**El puente de juegos de Windows para macOS.** Corre juegos de Windows en un Mac
+con Apple Silicon construyendo una app nativa (`MiJuego.app`) con Wine (CrossOver
+open source) y los traductores de gráficos DXMT / D3DMetal. Generalización de
 [warframe-macos-wrapper](https://github.com/jgptrd/warframe-macos-wrapper):
-donde aquel solo instalaba Warframe, este acepta cualquier juego.
+donde aquel solo instalaba Warframe, este acepta cualquier juego. Las apps se
+instalan en `~/Applications/GameBridge`.
 
 > **No oficial.** Correr juegos por Wine no está soportado por sus publishers.
 > Úsalo solo con juegos que te pertenecen (comprados o gratuitos de fuentes
@@ -20,7 +21,7 @@ donde aquel solo instalaba Warframe, este acepta cualquier juego.
 
 ## Uso
 
-**La forma fácil:** haz doble clic en **`Setup Game.command`**. Un asistente con
+**La forma fácil:** haz doble clic en **`Setup GameBridge.command`**. Un asistente con
 diálogos de macOS (en español o inglés según el idioma del Mac) te pregunta si
 partes de un instalador o de una carpeta de juego, el nombre, los gráficos, el
 FPS counter y el aislamiento, y corre la instalación. Si macOS dice que no puede

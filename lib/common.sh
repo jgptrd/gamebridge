@@ -22,7 +22,7 @@ ENGINE_SHA256="203f9e9fd6c2cc77e6525d798a434ced326145db34a356355e05659d3445fd1c"
 # --- Locations -----------------------------------------------------------------
 # Same cache folders Sikarugir Creator uses, so both tools share downloads.
 SIKARUGIR_SUPPORT="$HOME/Library/Application Support/Sikarugir"
-APP_DIR="${GW_APP_DIR:-$HOME/Applications/Sikarugir}"
+APP_DIR="${GW_APP_DIR:-$HOME/Applications/GameBridge}"
 APP_NAME="${GW_APP_NAME:-}"
 
 MIN_MACOS="14.6"   # Sikarugir template minimum
@@ -252,7 +252,7 @@ mole_protect() {
   if [ -f "$wl" ]; then
     while IFS= read -r line; do
       if ! grep -qxF "$line" "$wl"; then
-        [ "$added" = 0 ] && printf '\n# Game wrapper (%s)\n' "$APP_NAME" >>"$wl"
+        [ "$added" = 0 ] && printf '\n# GameBridge (%s)\n' "$APP_NAME" >>"$wl"
         printf '%s\n' "$line" >>"$wl"
         added=$((added + 1))
       fi
