@@ -61,6 +61,24 @@ pf_rules() {
     "$OFFLINE_GROUP" "$OFFLINE_GROUP"
 }
 
+# PF only blocks processes that kept the offline group. Wait for the app's Wine
+# processes and close the game rather than let it run online unnoticed.
+confirm_offline() {
+  local want gids i
+  want="$(dscl . -read "/Groups/$OFFLINE_GROUP" PrimaryGroupID 2>/dev/null | awk '{print $2}')"
+  for i in $(seq 60); do
+    gids="$(pgrep -f "$APP_CONTENTS/SharedSupport/wine/" | while read -r pid; do ps -o gid= -p "$pid"; done | tr -d ' ' | sort -u || true)"
+    if [ -n "$gids" ]; then
+      [ -n "$want" ] && [ "$gids" = "$want" ] && return 0
+      wineserver_kill
+      pkill -f "$APP_CONTENTS/MacOS/" 2>/dev/null || true
+      die "The block could not be applied to $APP_NAME, so it was closed."
+    fi
+    sleep 0.5
+  done
+  die "$APP_NAME did not start."
+}
+
 # Root-side setup shared by offline and test: group + PF rules + PF enabled.
 emit_setup() {
   cat <<EOF
@@ -125,13 +143,14 @@ offline)
     echo "set -e"
     echo "RULES='$WORK/rules'"
     emit_setup
-    printf 'sudo -u %q -g %q /usr/bin/nohup %q >/dev/null 2>&1 </dev/null &\n' "$USER" "$OFFLINE_GROUP" "$BIN"
+    printf 'sudo -H -u %q -g %q /usr/bin/nohup %q >/dev/null 2>&1 </dev/null &\n' "$USER" "$OFFLINE_GROUP" "$BIN"
     echo "echo GB_OFFLINE_OK"
   } >"$WORK/root.sh"
   info "macOS will ask for your administrator password to block the game's internet."
   OUT="$(run_privileged "$WORK/root.sh" 2>/dev/null || true)"
   case "$OUT" in
     *GB_OFFLINE_OK*)
+      confirm_offline
       ok "$APP_NAME launched with no internet access."
       note "Only this launch (and the rules) are offline; normal opens from Finder keep internet."
       note "Rules last until 'tools/firewall.sh online' or a reboot." ;;

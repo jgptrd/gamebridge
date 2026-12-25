@@ -25,14 +25,17 @@ instalan en `~/Applications/GameBridge`.
 
 ![GameBridge](docs/img/gamebridge-app.png)
 
-Todo se hace desde **GameBridge.app**, sin terminal: eliges un instalador
-(`.exe`/`.msi`) o la carpeta de un juego portable, le pones nombre, eliges los
-gráficos y pulsas **Instalar** — el progreso se ve en vivo. Cada juego instalado
-aparece en la lista con su botón **Jugar** y un menú para cambiar de gráficos
-(DXMT / D3DMetal / DXVK), encender el contador de FPS, cambiar el ícono, ver el
-estado y los logs, instalar el runtime de VC++ o desinstalar a la Papelera.
-El instalador toma automáticamente el ícono que trae el `.exe` del juego. En español o inglés
-según el idioma del Mac.
+Todo se hace desde **GameBridge.app**, sin terminal, en español o inglés según
+el idioma del Mac:
+
+- **Biblioteca** a la izquierda, con tus juegos, su tamaño y si están abiertos.
+- **Ficha del juego** a la derecha: **Jugar**, gráficos (DXMT / D3DMetal / DXVK),
+  contador de FPS, ícono, registro, runtime de VC++ y desinstalar a la Papelera.
+- **Jugar sin internet**: un interruptor por juego que la app recuerda. Actúa al
+  abrir el juego desde GameBridge (macOS pide tu contraseña); si lo abres desde
+  Finder o el Dock, tendrá internet. **Quitar reglas** deshace el bloqueo.
+- **Añadir juego**: arrastra o elige un instalador (`.exe`/`.msi`) o la carpeta de
+  un juego portable. El progreso se ve por pasos y el ícono sale del `.exe`.
 
 **Para usarla:** descarga `GameBridge.app.zip` del
 [último release](https://github.com/jgptrd/gamebridge/releases/latest),
@@ -117,8 +120,9 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
   el juego lanzado bajo ese grupo. Pide tu contraseña al lanzar. Nada es
   permanente: las reglas duran hasta `tools/firewall.sh online` o un reinicio,
   solo afectan a lo lanzado con `offline`, y abrir la app normal desde Finder
-  sigue teniendo internet. `tools/firewall.sh test` comprueba el bloqueo con
-  curl, sin lanzar ningún juego.
+  sigue teniendo internet. Si el bloqueo no alcanza al juego, el script lo
+  cierra. `tools/firewall.sh test` comprueba el bloqueo con curl, sin lanzar
+  ningún juego.
 - Si el juego no abre, mira el log que indica `tools/status.sh` y prueba
   `tools/vcredist.sh` (falta de VC++ runtime es la causa más común) o cambia
   de renderer.

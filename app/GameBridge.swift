@@ -1,6 +1,6 @@
 // GameBridge — mini UI for the GameBridge scripts.
-// One window: install a game (installer or portable folder) and manage the
-// installed ones, without ever opening a terminal. Spanish/English by locale.
+// Library on the left, the selected game's page on the right, and a sheet to
+// add games, without ever opening a terminal. Spanish/English by locale.
 // Built by app/build-app.sh with the scripts bundled under Resources/scripts.
 
 import SwiftUI
@@ -29,400 +29,758 @@ enum Paths {
     }
 }
 
-// MARK: - Installed games
+// MARK: - Scripts
 
-struct Game: Identifiable {
-    let id: String   // app name without .app
-    let url: URL
+func scriptProcess(_ script: String, _ args: [String]) -> Process {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/bash")
+    p.arguments = [Paths.scripts.appendingPathComponent(script).path] + args
+    p.currentDirectoryURL = Paths.scripts
+    var env = ProcessInfo.processInfo.environment
+    env["TERM"] = "dumb"
+    p.environment = env
+    return p
 }
 
-func installedGames() -> [Game] {
-    let fm = FileManager.default
-    guard let items = try? fm.contentsOfDirectory(at: Paths.appsDir, includingPropertiesForKeys: nil) else { return [] }
-    return items.filter { $0.pathExtension == "app" }
-        .map { Game(id: $0.deletingPathExtension().lastPathComponent, url: $0) }
-        .sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
+func cleanOutput(_ s: String) -> String {
+    s.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+        .replacingOccurrences(of: "\r", with: "\n")
 }
 
-// MARK: - Script runner
+/// Runs a process to the end off the main thread; returns its exit code and output.
+func capture(_ p: Process) async -> (code: Int32, output: String) {
+    await withCheckedContinuation { done in
+        DispatchQueue.global(qos: .userInitiated).async {
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            do { try p.run() } catch {
+                done.resume(returning: (-1, error.localizedDescription))
+                return
+            }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            done.resume(returning: (p.terminationStatus, cleanOutput(String(decoding: data, as: UTF8.self))))
+        }
+    }
+}
 
-final class Runner: ObservableObject {
+func command(_ path: String, _ args: [String]) -> Process {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    return p
+}
+
+/// A long task with live output: install, uninstall, VC++ runtime, firewall.
+@MainActor final class Runner: ObservableObject {
     @Published var log = ""
     @Published var running = false
     @Published var title = ""
     @Published var exitCode: Int32? = nil
+    /// Progress read from the scripts' "[2/6] …" step lines.
+    @Published var step = 0
+    @Published var stepTotal = 0
     private var process: Process?
+    private var pending = Data()
 
-    func run(title: String, script: String, args: [String], onDone: (() -> Void)? = nil) {
+    func run(title: String, script: String, args: [String], onDone: ((Bool) -> Void)? = nil) {
         guard !running else { return }
         self.title = title
-        log = ""; exitCode = nil; running = true
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = [Paths.scripts.appendingPathComponent(script).path] + args
-        p.currentDirectoryURL = Paths.scripts
-        var env = ProcessInfo.processInfo.environment
-        env["TERM"] = "dumb"
-        p.environment = env
+        log = ""; pending = Data(); exitCode = nil; step = 0; stepTotal = 0; running = true
+        let p = scriptProcess(script, args)
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+        let reader = pipe.fileHandleForReading
+        reader.readabilityHandler = { [weak self] h in
             let data = h.availableData
-            guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async { self?.append(s) }
+            if data.isEmpty { h.readabilityHandler = nil; return }
+            DispatchQueue.main.async { self?.append(data) }
         }
         p.terminationHandler = { [weak self] proc in
-            pipe.fileHandleForReading.readabilityHandler = nil
-            if let rest = try? pipe.fileHandleForReading.readToEnd(),
-               let s = String(data: rest, encoding: .utf8), !s.isEmpty {
-                DispatchQueue.main.async { self?.append(s) }
-            }
-            DispatchQueue.main.async {
-                self?.exitCode = proc.terminationStatus
-                self?.running = false
-                onDone?()
+            // Give the reader a moment to deliver the last lines before finishing.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                guard let self else { return }
+                reader.readabilityHandler = nil
+                self.append(Data("\n".utf8))
+                self.exitCode = proc.terminationStatus
+                self.running = false
+                self.process = nil
+                onDone?(proc.terminationStatus == 0)
             }
         }
         do { try p.run(); process = p }
         catch {
-            append(t("No se pudo ejecutar el script: ", "Could not run the script: ") + error.localizedDescription)
+            log = t("No se pudo ejecutar el script: ", "Could not run the script: ") + error.localizedDescription
             running = false; exitCode = -1
         }
     }
 
+    /// Stops the current command first (a copy, a download), then the script.
     func cancel() {
-        process?.terminate()
+        guard let p = process else { return }
+        try? command("/usr/bin/pkill", ["-TERM", "-P", "\(p.processIdentifier)"]).run()
+        p.terminate()
     }
 
-    private func append(_ s: String) {
-        // Strip ANSI colors and spinner carriage returns
-        var clean = s.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
-        clean = clean.replacingOccurrences(of: "\r", with: "\n")
-        log += clean
+    /// Only whole lines are decoded, so a character split between reads is never lost.
+    private func append(_ data: Data) {
+        pending.append(data)
+        guard let end = pending.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }) else { return }
+        let text = cleanOutput(String(decoding: pending[pending.startIndex...end], as: UTF8.self))
+        pending = Data(pending[pending.index(after: end)...])
+        for line in text.split(separator: "\n") {
+            if let m = line.firstMatch(of: #/^\[(\d+)/(\d+)\]/#), let n = Int(m.1), let total = Int(m.2) {
+                step = n; stepTotal = total
+            }
+        }
+        log += text
         if log.count > 200_000 { log = String(log.suffix(150_000)) }
     }
 }
 
-// MARK: - Main view
+// MARK: - Library
+
+struct Game: Identifiable, Equatable {
+    let id: String   // app name without .app
+    let url: URL
+    var renderer: String
+    var hud: Bool
+}
+
+@MainActor final class Library: ObservableObject {
+    @Published var games: [Game] = []
+    @Published var sizes: [String: String] = [:]
+    @Published var running: Set<String> = []
+    @Published var icons: [String: NSImage] = [:]
+    @Published var offline: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "offlineGames") ?? [])
+
+    func reload() {
+        let items = (try? FileManager.default.contentsOfDirectory(at: Paths.appsDir, includingPropertiesForKeys: nil)) ?? []
+        games = items.filter { $0.pathExtension == "app" }.map { url in
+            let plist = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) ?? [:]
+            func on(_ key: String) -> Bool { "\(plist[key] ?? "")" == "1" }
+            return Game(id: url.deletingPathExtension().lastPathComponent, url: url,
+                        renderer: on("D3DMETAL") ? "d3dmetal" : on("DXVK") ? "dxvk" : "dxmt",
+                        hud: on("METAL_HUD"))
+        }
+        .sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
+        for g in games { icons[g.id] = Self.icon(of: g.url) }
+        Task { await refreshSizes() }
+        Task { await refreshRunning() }
+    }
+
+    /// Read from the bundle: NSWorkspace keeps showing the old icon after a change.
+    private static func icon(of app: URL) -> NSImage {
+        let plist = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        if var name = plist?["CFBundleIconFile"] as? String {
+            if !name.hasSuffix(".icns") { name += ".icns" }
+            if let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Resources/" + name)),
+               let image = NSImage(data: data) { return image }
+        }
+        return NSWorkspace.shared.icon(forFile: app.path)
+    }
+
+    private func refreshSizes() async {
+        for g in games {
+            let out = await capture(command("/usr/bin/du", ["-sk", g.url.path])).output
+            guard let kb = Int64(out.prefix(while: \.isNumber)) else { continue }
+            sizes[g.id] = ByteCountFormatter.string(fromByteCount: kb * 1024, countStyle: .file)
+        }
+    }
+
+    func refreshRunning() async {
+        let out = await capture(command("/bin/ps", ["-axo", "command="])).output
+        let now = Set(games.filter { out.contains($0.url.path + "/Contents/SharedSupport/wine/") }.map(\.id))
+        if now != running { running = now }
+    }
+
+    func setOffline(_ id: String, _ on: Bool) {
+        if on { offline.insert(id) } else { offline.remove(id) }
+        UserDefaults.standard.set(offline.sorted(), forKey: "offlineGames")
+    }
+}
+
+struct Message: Identifiable { let id = UUID(); let title: String; let text: String }
+
+struct GameIcon: View {
+    let image: NSImage?
+    let size: CGFloat
+    var body: some View {
+        Group {
+            if let image { Image(nsImage: image).resizable().interpolation(.high) }
+            else { Color.clear }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Main window
 
 struct ContentView: View {
-    // Install form
-    @State private var sourcePath = ""
-    @State private var sourceIsInstaller = true
-    @State private var name = ""
-    @State private var renderer = "dxmt"
-    @State private var hud = false
-    @State private var sandbox = false
-    // State
-    @State private var games: [Game] = []
+    @StateObject private var library = Library()
     @StateObject private var runner = Runner()
+    @State private var selection: String?
+    @State private var adding = false
     @State private var showTask = false
-    @State private var confirmUninstall: Game? = nil
-    @State private var infoText: String? = nil
+    private let tick = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            installSection
-            Divider()
-            gamesSection
-        }
-        .padding(16)
-        .frame(minWidth: 560, minHeight: 480)
-        .onAppear { games = installedGames() }
-        .sheet(isPresented: $showTask) {
-            TaskSheet(runner: runner) { showTask = false; games = installedGames() }
-        }
-        .sheet(item: Binding(get: { infoText.map { Info(text: $0) } }, set: { infoText = $0?.text })) { info in
-            InfoSheet(text: info.text) { infoText = nil }
-        }
-        .alert(item: Binding(get: { confirmUninstall }, set: { confirmUninstall = $0 })) { game in
-            Alert(
-                title: Text(t("¿Desinstalar \(game.id)?", "Uninstall \(game.id)?")),
-                message: Text(t("La app y los datos del juego van a la Papelera.",
-                                "The app and the game's data go to the Trash.")),
-                primaryButton: .destructive(Text(t("Desinstalar", "Uninstall"))) { uninstall(game) },
-                secondaryButton: .cancel(Text(t("Cancelar", "Cancel")))
-            )
-        }
-    }
-
-    struct Info: Identifiable { let text: String; var id: String { text } }
-
-    // MARK: Install section
-
-    var installSection: some View {
-        GroupBox(label: Label(t("Instalar un juego", "Install a game"), systemImage: "plus.circle")) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Button(t("Instalador (.exe / .msi)…", "Installer (.exe / .msi)…")) { pickInstaller() }
-                    Button(t("Carpeta de juego…", "Game folder…")) { pickFolder() }
-                    if !sourcePath.isEmpty {
-                        Text(URL(fileURLWithPath: sourcePath).lastPathComponent)
-                            .lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    Text(t("Nombre:", "Name:"))
-                    TextField(t("Mi Juego", "My Game"), text: $name).frame(maxWidth: 220)
-                    Picker(t("Gráficos:", "Graphics:"), selection: $renderer) {
-                        Text(t("DXMT (recomendado)", "DXMT (recommended)")).tag("dxmt")
-                        Text("D3DMetal").tag("d3dmetal")
-                        Text(t("DXVK (juegos viejos, DX 8/9/10)", "DXVK (older games, DX 8/9/10)")).tag("dxvk")
-                    }.frame(maxWidth: 280)
-                }
-                HStack(spacing: 16) {
-                    Toggle(t("Contador de FPS", "FPS counter"), isOn: $hud)
-                    Toggle(t("Aislar del Mac (sin unidad Z:)", "Isolate from the Mac (no Z: drive)"), isOn: $sandbox)
-                }
-                HStack {
-                    Button {
-                        install()
-                    } label: {
-                        Label(t("Instalar", "Install"), systemImage: "arrow.down.circle.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(sourcePath.isEmpty || name.trimmingCharacters(in: .whitespaces).isEmpty || runner.running)
-                    Text(t("El juego queda como una app en ~/Applications/GameBridge.",
-                           "The game ends up as an app in ~/Applications/GameBridge."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .padding(6)
-        }
-    }
-
-    // MARK: Games section
-
-    var gamesSection: some View {
-        GroupBox(label: Label(t("Juegos instalados", "Installed games"), systemImage: "gamecontroller")) {
-            if games.isEmpty {
-                Text(t("Todavía no hay juegos. Instala el primero arriba.",
-                       "No games yet. Install the first one above."))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 80)
+        NavigationSplitView {
+            sidebar.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 300)
+        } detail: {
+            if let game = library.games.first(where: { $0.id == selection }) {
+                GamePage(game: game, library: library, runTask: runTask).id(game.id)
             } else {
-                List(games) { game in
-                    HStack {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: game.url.path))
-                            .resizable().frame(width: 28, height: 28)
-                        Text(game.id).font(.headline)
-                        Spacer()
-                        Button {
-                            NSWorkspace.shared.open(game.url)
-                        } label: { Label(t("Jugar", "Play"), systemImage: "play.fill") }
-                        Menu {
-                            Button(t("Estado", "Status")) { tool(game, "tools/status.sh", [], info: true) }
-                            Menu(t("Gráficos", "Graphics")) {
-                                Button("DXMT") { tool(game, "tools/renderer.sh", ["dxmt"]) }
-                                Button("D3DMetal") { tool(game, "tools/renderer.sh", ["d3dmetal"]) }
-                                Button(t("DXVK (juegos viejos)", "DXVK (older games)")) { tool(game, "tools/renderer.sh", ["dxvk"]) }
-                            }
-                            Menu(t("Contador de FPS", "FPS counter")) {
-                                Button(t("Encender", "On")) { tool(game, "tools/hud.sh", ["on"]) }
-                                Button(t("Apagar", "Off")) { tool(game, "tools/hud.sh", ["off"]) }
-                            }
-                            Menu(t("Ícono", "Icon")) {
-                                Button(t("Usar el del juego (.exe)", "Use the game's (.exe)")) {
-                                    tool(game, "tools/icon.sh", ["from-exe"]) { games = installedGames() }
-                                }
-                                Button(t("Elegir imagen…", "Choose image…")) { pickIcon(game) }
-                            }
-                            Menu(t("Internet", "Internet")) {
-                                Button(t("Jugar sin internet", "Play with no internet")) {
-                                    tool(game, "tools/firewall.sh", ["offline"])
-                                }
-                                Button(t("Permitir multijugador (firewall)", "Allow multiplayer (firewall)")) {
-                                    tool(game, "tools/firewall.sh", ["allow"])
-                                }
-                            }
-                            Button(t("Ver log del juego", "View game log")) { tool(game, "tools/game-log.sh", ["show"], info: true) }
-                            Button(t("Instalar runtime VC++ (si el juego no abre)",
-                                     "Install VC++ runtime (if the game won't open)")) { tool(game, "tools/vcredist.sh", []) }
-                            Divider()
-                            Button(t("Desinstalar…", "Uninstall…"), role: .destructive) { confirmUninstall = game }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton)
-                        .frame(width: 40)
-                    }
-                    .padding(.vertical, 2)
+                emptyState
+            }
+        }
+        .navigationTitle("GameBridge")
+        .frame(minWidth: 740, minHeight: 500)
+        .onAppear { library.reload(); selectFirstIfNeeded() }
+        .onChange(of: library.games) { selectFirstIfNeeded() }
+        .onReceive(tick) { _ in Task { await library.refreshRunning() } }
+        .sheet(isPresented: $adding) {
+            AddGameSheet(taken: Set(library.games.map { $0.id.lowercased() })) { install in
+                adding = false
+                guard let install else { return }
+                runTask(t("Instalando \(install.name)", "Installing \(install.name)"), "install.sh", install.args) { ok in
+                    library.reload()
+                    if ok { selection = install.name }
                 }
-                .listStyle(.inset)
-                .frame(minHeight: 140)
             }
-            HStack(spacing: 10) {
-                Image(systemName: "network.slash").foregroundStyle(.secondary)
-                Text(t("Bloqueo de internet:", "Internet block:"))
-                    .font(.footnote).foregroundStyle(.secondary)
-                Button(t("Probar", "Test")) { firewallGlobal("test", t("Probando el bloqueo…", "Testing the block…")) }
-                Button(t("Quitar reglas", "Remove rules")) { firewallGlobal("online", t("Quitando las reglas…", "Removing the rules…")) }
-                Text(t("Las reglas se cargan con «Jugar sin internet» y se quitan aquí o al reiniciar.",
-                       "Rules load with “Play with no internet” and go away here or on reboot."))
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .lineLimit(2)
+        }
+        .sheet(isPresented: $showTask) {
+            TaskSheet(runner: runner) { showTask = false; library.reload() }
+        }
+    }
+
+    var sidebar: some View {
+        List(selection: $selection) {
+            Section(t("Biblioteca", "Library")) {
+                ForEach(library.games) { game in
+                    HStack(spacing: 10) {
+                        GameIcon(image: library.icons[game.id], size: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(game.id).lineLimit(1)
+                            Text(library.running.contains(game.id) ? t("En ejecución", "Running")
+                                                                   : library.sizes[game.id] ?? " ")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                    .tag(game.id)
+                }
             }
-            .padding(.top, 4)
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button { adding = true } label: {
+                Label(t("Añadir juego", "Add game"), systemImage: "plus").frame(maxWidth: .infinity)
+            }
+            .controlSize(.large)
+            .keyboardShortcut("n")
+            .padding(12)
+        }
+    }
+
+    var emptyState: some View {
+        ContentUnavailableView {
+            Label(t("Todavía no hay juegos", "No games yet"), systemImage: "gamecontroller")
+        } description: {
+            Text(t("Añade un instalador de Windows o la carpeta de un juego.",
+                   "Add a Windows installer or a game's folder."))
+        } actions: {
+            Button(t("Añadir juego", "Add game")) { adding = true }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    func selectFirstIfNeeded() {
+        if !library.games.contains(where: { $0.id == selection }) { selection = library.games.first?.id }
+    }
+
+    func runTask(_ title: String, _ script: String, _ args: [String], _ onDone: ((Bool) -> Void)?) {
+        showTask = true
+        runner.run(title: title, script: script, args: args, onDone: onDone)
+    }
+}
+
+// MARK: - Game page
+
+struct GamePage: View {
+    let game: Game
+    @ObservedObject var library: Library
+    let runTask: (String, String, [String], ((Bool) -> Void)?) -> Void
+
+    @State private var renderer: String
+    @State private var hud: Bool
+    @State private var launching = false
+    @State private var confirmUninstall = false
+    @State private var info: Message?
+    @State private var failure: Message?
+
+    init(game: Game, library: Library,
+         runTask: @escaping (String, String, [String], ((Bool) -> Void)?) -> Void) {
+        self.game = game
+        self.library = library
+        self.runTask = runTask
+        _renderer = State(initialValue: game.renderer)
+        _hud = State(initialValue: game.hud)
+    }
+
+    var isRunning: Bool { library.running.contains(game.id) }
+    var isOffline: Bool { library.offline.contains(game.id) }
+
+    var rendererHint: String {
+        switch renderer {
+        case "d3dmetal": return t("Para DirectX 12 y juegos Unreal.", "For DirectX 12 and Unreal games.")
+        case "dxvk": return t("Para juegos viejos (DirectX 8, 9 y 10).", "For older games (DirectX 8, 9 and 10).")
+        default: return t("Recomendado para DirectX 11.", "Recommended for DirectX 11.")
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Form {
+                playSection
+                toolsSection
+                networkSection
+                Section {
+                    LabeledContent {
+                        Button(role: .destructive) { confirmUninstall = true } label: {
+                            Text(t("Desinstalar…", "Uninstall…")).foregroundStyle(.red)
+                        }
+                    } label: {
+                        Text(t("Desinstalar", "Uninstall"))
+                        Text(t("La app y los datos del juego van a la Papelera.", "The app and the game's data go to the Trash."))
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .toggleStyle(.switch)
+        }
+        .sheet(item: $info) { InfoSheet(message: $0) { info = nil } }
+        .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK") {}
+        } message: { Text(failure?.text ?? "") }
+        .alert(t("¿Desinstalar \(game.id)?", "Uninstall \(game.id)?"), isPresented: $confirmUninstall) {
+            Button(t("Desinstalar", "Uninstall"), role: .destructive) {
+                runTask(t("Desinstalando \(game.id)", "Uninstalling \(game.id)"), "uninstall.sh",
+                        ["--name", game.id, "--yes"]) { ok in
+                    if ok { library.setOffline(game.id, false) }
+                    library.reload()
+                }
+            }
+            Button(t("Cancelar", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("La app y los datos del juego van a la Papelera.", "The app and the game's data go to the Trash."))
+        }
+    }
+
+    var header: some View {
+        HStack(spacing: 16) {
+            GameIcon(image: library.icons[game.id], size: 80)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(game.id).font(.title.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.7)
+                HStack(spacing: 6) {
+                    if isRunning {
+                        Circle().fill(.green).frame(width: 8, height: 8)
+                        Text(t("En ejecución", "Running"))
+                    } else {
+                        Text(library.sizes[game.id] ?? " ")
+                    }
+                }
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Button { play() } label: {
+                Label(isRunning ? t("Mostrar", "Show") : t("Jugar", "Play"),
+                      systemImage: isRunning ? "macwindow" : "play.fill")
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.extraLarge)
+            .fixedSize()
+            .disabled(launching)
+        }
+        .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 4)
+    }
+
+    var playSection: some View {
+        Section {
+            LabeledContent {
+                Picker(t("Gráficos", "Graphics"), selection: Binding(get: { renderer }, set: setRenderer)) {
+                    Text("DXMT").tag("dxmt")
+                    Text("D3DMetal").tag("d3dmetal")
+                    Text("DXVK").tag("dxvk")
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            } label: {
+                Text(t("Gráficos", "Graphics"))
+                Text(rendererHint)
+            }
+            Toggle(isOn: Binding(get: { hud }, set: setHud)) { Text(t("Contador de FPS", "FPS counter")) }
+            Toggle(isOn: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) })) {
+                Text(t("Jugar sin internet", "Play with no internet"))
+                Text(isOffline
+                     ? t("Solo al abrirlo desde aquí. macOS pedirá tu contraseña.",
+                         "Only when opened from here. macOS will ask for your password.")
+                     : t("El juego tiene acceso normal a internet.", "The game has normal internet access."))
+            }
+        } footer: {
+            if isRunning {
+                Text(t("Los cambios se aplican la próxima vez que abras el juego.",
+                       "Changes apply the next time you open the game."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    var toolsSection: some View {
+        Section {
+            LabeledContent(t("Ícono", "Icon")) {
+                Button(t("Usar el del juego", "Use the game's")) { quiet("tools/icon.sh", ["from-exe"]) }
+                Button(t("Elegir imagen…", "Choose image…")) { pickIcon() }
+            }
+            LabeledContent(t("Registro del juego", "Game log")) {
+                Button(t("Ver", "View")) { show(t("Registro del juego", "Game log"), "tools/game-log.sh", ["show"]) }
+            }
+            LabeledContent(t("Detalles técnicos", "Technical details")) {
+                Button(t("Ver", "View")) { show(t("Detalles técnicos", "Technical details"), "tools/status.sh", []) }
+            }
+            LabeledContent {
+                Button(t("Instalar", "Install")) {
+                    runTask(t("Instalando el runtime de Visual C++", "Installing the Visual C++ runtime"),
+                            "tools/vcredist.sh", ["--name", game.id], nil)
+                }
+            } label: {
+                Text(t("Runtime de Visual C++", "Visual C++ runtime"))
+                Text(t("Pruébalo si el juego no abre.", "Try it if the game won't open."))
+            }
+        }
+    }
+
+    var networkSection: some View {
+        Section {
+            LabeledContent {
+                Button(t("Permitir", "Allow")) {
+                    runTask(t("Permitiendo el multijugador", "Allowing multiplayer"),
+                            "tools/firewall.sh", ["allow", "--name", game.id], nil)
+                }
+            } label: {
+                Text(t("Multijugador", "Multiplayer"))
+                Text(t("Evita que macOS pregunte por las conexiones entrantes.",
+                       "Stops macOS from asking about incoming connections."))
+            }
+            LabeledContent {
+                Button(t("Probar", "Test")) {
+                    runTask(t("Probando el bloqueo de internet", "Testing the internet block"),
+                            "tools/firewall.sh", ["test"], nil)
+                }
+                Button(t("Quitar reglas", "Remove rules")) {
+                    runTask(t("Quitando las reglas de bloqueo", "Removing the block rules"),
+                            "tools/firewall.sh", ["online"], nil)
+                }
+            } label: {
+                Text(t("Bloqueo de internet", "Internet block"))
+                Text(t("Compartido por todos los juegos.", "Shared by all games."))
+            }
         }
     }
 
     // MARK: Actions
 
-    func pickInstaller() {
+    func play() {
+        guard isOffline, !isRunning else { NSWorkspace.shared.open(game.url); return }
+        launching = true
+        Task {
+            let r = await capture(scriptProcess("tools/firewall.sh", ["offline", "--name", game.id]))
+            launching = false
+            await library.refreshRunning()
+            if r.code != 0 {
+                failure = Message(title: t("El juego no se abrió", "The game was not opened"), text: lastLine(r.output))
+            }
+        }
+    }
+
+    func setRenderer(_ value: String) {
+        renderer = value
+        quiet("tools/renderer.sh", [value])
+    }
+
+    func setHud(_ on: Bool) {
+        hud = on
+        quiet("tools/hud.sh", [on ? "on" : "off"])
+    }
+
+    /// Quick settings: no window on success; on failure, explain and show the real state.
+    func quiet(_ script: String, _ args: [String]) {
+        Task {
+            let r = await capture(scriptProcess(script, args + ["--name", game.id]))
+            library.reload()
+            if r.code != 0 {
+                if let real = library.games.first(where: { $0.id == game.id }) { renderer = real.renderer; hud = real.hud }
+                failure = Message(title: t("No se pudo aplicar el cambio", "The change could not be applied"),
+                                  text: lastLine(r.output))
+            }
+        }
+    }
+
+    func show(_ title: String, _ script: String, _ args: [String]) {
+        Task {
+            let r = await capture(scriptProcess(script, args + ["--name", game.id]))
+            info = Message(title: title, text: r.output.isEmpty ? t("(sin salida)", "(no output)") : r.output)
+        }
+    }
+
+    func lastLine(_ s: String) -> String {
+        s.split(separator: "\n").last.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " ✗!")) } ?? ""
+    }
+
+    func pickIcon() {
         let p = NSOpenPanel()
-        p.title = t("Elige el instalador del juego", "Choose the game installer")
-        p.allowedContentTypes = []
-        p.allowsOtherFileTypes = true
+        p.message = t("Elige una imagen para el ícono", "Choose an image for the icon")
         p.canChooseDirectories = false
-        if p.runModal() == .OK, let u = p.url {
-            let ext = u.pathExtension.lowercased()
-            guard ext == "exe" || ext == "msi" else { return }
-            sourcePath = u.path; sourceIsInstaller = true
-            if name.isEmpty { name = suggestName(from: u) }
-        }
-    }
-
-    func pickFolder() {
-        let p = NSOpenPanel()
-        p.title = t("Elige la carpeta del juego", "Choose the game folder")
-        p.canChooseDirectories = true
-        p.canChooseFiles = false
-        if p.runModal() == .OK, let u = p.url {
-            sourcePath = u.path; sourceIsInstaller = false
-            if name.isEmpty { name = suggestName(from: u) }
-        }
-    }
-
-    func suggestName(from url: URL) -> String {
-        var n = url.deletingPathExtension().lastPathComponent
-        for junk in ["setup_", "Setup", "setup", "_offline", "installer", "-"] {
-            n = n.replacingOccurrences(of: junk, with: " ")
-        }
-        n = n.replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespaces)
-        return n.isEmpty ? url.deletingPathExtension().lastPathComponent : n
-    }
-
-    func install() {
-        var args = ["--yes", "--name", name.trimmingCharacters(in: .whitespaces), "--renderer", renderer]
-        args += [sourceIsInstaller ? "--installer" : "--game-dir", sourcePath]
-        if hud { args.append("--hud") }
-        if sandbox { args.append("--sandbox") }
-        showTask = true
-        runner.run(title: t("Instalando \(name)…", "Installing \(name)…"),
-                   script: "install.sh", args: args)
-    }
-
-    func pickIcon(_ game: Game) {
-        let p = NSOpenPanel()
-        p.title = t("Elige una imagen para el ícono", "Choose an image for the icon")
-        p.canChooseDirectories = false
-        if p.runModal() == .OK, let u = p.url {
-            tool(game, "tools/icon.sh", [u.path]) { games = installedGames() }
-        }
-    }
-
-    func tool(_ game: Game, _ script: String, _ extra: [String], info: Bool = false,
-              onDone: (() -> Void)? = nil) {
-        let args = ["--name", game.id] + extra
-        if info {
-            // Short read-only tools: capture quietly and show as text
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = [Paths.scripts.appendingPathComponent(script).path] + args
-            var env = ProcessInfo.processInfo.environment
-            env["TERM"] = "dumb"
-            p.environment = env
-            let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
-            try? p.run(); p.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            var out = String(data: data, encoding: .utf8) ?? ""
-            out = out.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
-            infoText = out.isEmpty ? t("(sin salida)", "(no output)") : out
-        } else {
-            showTask = true
-            runner.run(title: game.id + " — " + script, script: script, args: args, onDone: onDone)
-        }
-    }
-
-    func firewallGlobal(_ cmd: String, _ title: String) {
-        showTask = true
-        runner.run(title: title, script: "tools/firewall.sh", args: [cmd])
-    }
-
-    func uninstall(_ game: Game) {
-        showTask = true
-        runner.run(title: t("Desinstalando \(game.id)…", "Uninstalling \(game.id)…"),
-                   script: "uninstall.sh", args: ["--name", game.id, "--yes"]) {
-            games = installedGames()
-        }
+        if p.runModal() == .OK, let u = p.url { quiet("tools/icon.sh", [u.path]) }
     }
 }
 
-// MARK: - Sheets
+// MARK: - Add game
+
+struct Install { let name: String; let args: [String] }
+
+struct AddGameSheet: View {
+    let taken: Set<String>
+    let done: (Install?) -> Void
+
+    @State private var source: URL?
+    @State private var name = ""
+    @State private var renderer = "dxmt"
+    @State private var hud = false
+    @State private var isolate = true
+    @State private var problem = ""
+    @State private var dropping = false
+
+    /// Safe for file names and for the scripts' quoting ("Baldur's" keeps a typographic ’).
+    var cleanName: String {
+        name.replacingOccurrences(of: "'", with: "’")
+            .components(separatedBy: CharacterSet(charactersIn: "/\\:\"$`")).joined()
+            .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
+    }
+
+    var isFolder: Bool { source?.hasDirectoryPath ?? false }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(t("Añadir juego", "Add game"))
+                .font(.title2.weight(.semibold)).padding([.horizontal, .top], 20)
+            dropArea.padding(.horizontal, 20).padding(.top, 14)
+            Form {
+                TextField(t("Nombre", "Name"), text: $name, prompt: Text(t("Mi juego", "My game")))
+                Picker(t("Gráficos", "Graphics"), selection: $renderer) {
+                    Text(t("DXMT (recomendado)", "DXMT (recommended)")).tag("dxmt")
+                    Text(t("D3DMetal (DirectX 12, Unreal)", "D3DMetal (DirectX 12, Unreal)")).tag("d3dmetal")
+                    Text(t("DXVK (juegos viejos)", "DXVK (older games)")).tag("dxvk")
+                }
+                Toggle(t("Contador de FPS", "FPS counter"), isOn: $hud)
+                Toggle(isOn: $isolate) {
+                    Text(t("Aislar de mis archivos", "Isolate from my files"))
+                    Text(t("El juego solo verá su propio disco C:.", "The game only sees its own C: drive."))
+                }
+            }
+            .formStyle(.grouped).toggleStyle(.switch)
+            .scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(t("Cancelar", "Cancel"), role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction)
+                Button(t("Instalar", "Install")) { submit() }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            .padding([.horizontal, .bottom], 20)
+        }
+        .frame(width: 500)
+        .onChange(of: name) { problem = "" }
+    }
+
+    var dropArea: some View {
+        VStack(spacing: 8) {
+            if let source {
+                Image(systemName: isFolder ? "folder.fill" : "shippingbox.fill")
+                    .font(.system(size: 28)).foregroundStyle(.tint)
+                Text(source.lastPathComponent).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12)
+            } else {
+                Image(systemName: "square.and.arrow.down").font(.system(size: 28)).foregroundStyle(.tint)
+                Text(t("Arrastra aquí el instalador o la carpeta del juego", "Drag the installer or the game's folder here"))
+            }
+            HStack {
+                Button(t("Elegir instalador…", "Choose installer…")) { pick(folder: false) }
+                Button(t("Elegir carpeta…", "Choose folder…")) { pick(folder: true) }
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 20)
+        .background(RoundedRectangle(cornerRadius: 10).fill(dropping ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(.clear)))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [6, 4])))
+        .contentShape(Rectangle())
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let u = urls.first else { return false }
+            return use(u)
+        } isTargeted: { dropping = $0 }
+    }
+
+    func pick(folder: Bool) {
+        let p = NSOpenPanel()
+        p.message = folder ? t("Elige la carpeta del juego", "Choose the game's folder")
+                           : t("Elige el instalador (.exe o .msi)", "Choose the installer (.exe or .msi)")
+        p.canChooseDirectories = folder
+        p.canChooseFiles = !folder
+        if p.runModal() == .OK, let u = p.url { _ = use(u) }
+    }
+
+    func use(_ u: URL) -> Bool {
+        var isDir: ObjCBool = false
+        FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir)
+        guard isDir.boolValue || ["exe", "msi"].contains(u.pathExtension.lowercased()) else {
+            problem = t("Elige un .exe, un .msi o una carpeta.", "Choose an .exe, an .msi or a folder.")
+            return false
+        }
+        let previous = source.map(suggestName) ?? ""
+        source = URL(fileURLWithPath: u.path, isDirectory: isDir.boolValue)
+        if name.isEmpty || name == previous { name = suggestName(from: source!) }
+        problem = ""
+        return true
+    }
+
+    func suggestName(from url: URL) -> String {
+        let base = url.hasDirectoryPath ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+        let words = base
+            .replacingOccurrences(of: "(?i)setup|installer|offline", with: " ", options: .regularExpression)
+            .split { $0 == "_" || $0 == "-" || $0 == " " }
+        return words.isEmpty ? base : words.joined(separator: " ")
+    }
+
+    func submit() {
+        guard let source else {
+            problem = t("Elige primero el instalador o la carpeta.", "Choose the installer or the folder first."); return
+        }
+        guard !cleanName.isEmpty else { problem = t("Escribe un nombre.", "Enter a name."); return }
+        guard !taken.contains(cleanName.lowercased()) else {
+            problem = t("Ya hay un juego con ese nombre.", "There is already a game with that name."); return
+        }
+        var args = ["--yes", "--name", cleanName, "--renderer", renderer,
+                    isFolder ? "--game-dir" : "--installer", source.path]
+        if hud { args.append("--hud") }
+        if isolate { args.append("--sandbox") }
+        done(Install(name: cleanName, args: args))
+    }
+}
+
+// MARK: - Task and text sheets
 
 struct TaskSheet: View {
     @ObservedObject var runner: Runner
     var onClose: () -> Void
+    @State private var details = false
+
+    /// install.sh's steps; without a source step it would have five, but the app always passes one.
+    var stepName: String {
+        switch runner.step {
+        case 1: return t("Comprobando este Mac", "Checking this Mac")
+        case 2: return t("Descargando los componentes", "Downloading the components")
+        case 3: return t("Creando la app", "Building the app")
+        case 4: return t("Preparando el entorno de Windows", "Preparing the Windows environment")
+        case 5: return t("Copiando o instalando el juego", "Copying or installing the game")
+        case 6: return t("Aplicando los ajustes", "Applying the settings")
+        default: return t("Trabajando…", "Working…")
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(runner.title).font(.title3.weight(.semibold))
+            if let code = runner.exitCode {
+                Label(code == 0 ? t("Listo", "Done") : t("No se completó", "It did not finish"),
+                      systemImage: code == 0 ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    .foregroundStyle(code == 0 ? .green : .red)
+                if let summary { Text(summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            } else if runner.stepTotal > 0 {
+                ProgressView(value: Double(runner.step - 1), total: Double(runner.stepTotal)) {
+                    Text(stepName)
+                } currentValueLabel: {
+                    Text(t("Paso \(runner.step) de \(runner.stepTotal)", "Step \(runner.step) of \(runner.stepTotal)"))
+                }
+            } else {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(t("Trabajando…", "Working…")) }
+            }
+            DisclosureGroup(t("Ver detalles", "Show details"), isExpanded: $details) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Text(runner.log.isEmpty ? "…" : runner.log)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled).padding(8).id("end")
+                    }
+                    .onChange(of: runner.log) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                .frame(height: 260)
+                .background(.quaternary.opacity(0.4))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .padding(.top, 6)
+            }
             HStack {
-                if runner.running { ProgressView().controlSize(.small) }
-                Text(runner.title).font(.headline)
                 Spacer()
-                if let code = runner.exitCode {
-                    Label(code == 0 ? t("Listo", "Done") : t("Falló (código \(code))", "Failed (code \(code))"),
-                          systemImage: code == 0 ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(code == 0 ? .green : .red)
-                }
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(runner.log.isEmpty ? "…" : runner.log)
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .id("end")
-                }
-                .onChange(of: runner.log) { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .frame(minWidth: 620, minHeight: 320)
-            .background(.quaternary.opacity(0.4))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            HStack {
                 if runner.running {
-                    Button(t("Cancelar", "Cancel"), role: .destructive) { runner.cancel() }
-                    Text(t("La instalación puede tardar varios minutos.",
-                           "The install can take several minutes."))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Button(t("Cancelar", "Cancel"), role: .cancel) { runner.cancel() }
+                } else {
+                    Button(t("Cerrar", "Close")) { onClose() }.keyboardShortcut(.defaultAction)
                 }
-                Spacer()
-                Button(t("Cerrar", "Close")) { onClose() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(runner.running)
             }
         }
-        .padding(14)
+        .padding(20)
+        .frame(width: 560)
         .interactiveDismissDisabled(runner.running)
+        .onChange(of: runner.exitCode) { if let c = runner.exitCode, c != 0 { details = true } }
+    }
+
+    /// The script's own result line: why it failed, or what a task without steps did.
+    var summary: String? {
+        let lines = runner.log.split(separator: "\n")
+        let result = runner.exitCode == 0
+            ? (runner.stepTotal == 0 ? lines.last { $0.hasPrefix(" ✓") || $0.hasPrefix(" !") } : nil)
+            : lines.last { $0.hasPrefix(" ✗") } ?? lines.last { $0.hasPrefix(" !") }
+        return result.map { String($0.dropFirst(3)) }
     }
 }
 
 struct InfoSheet: View {
-    let text: String
+    let message: Message
     var onClose: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(message.title).font(.title3.weight(.semibold))
             ScrollView {
-                Text(text)
+                Text(message.text)
                     .font(.system(size: 11, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                    .textSelection(.enabled).padding(8)
             }
-            .frame(minWidth: 560, minHeight: 300)
-            HStack { Spacer(); Button(t("Cerrar", "Close")) { onClose() }.keyboardShortcut(.defaultAction) }
+            .background(.quaternary.opacity(0.4))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            HStack {
+                Button(t("Copiar", "Copy")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message.text, forType: .string)
+                }
+                Spacer()
+                Button(t("Cerrar", "Close")) { onClose() }.keyboardShortcut(.defaultAction)
+            }
         }
-        .padding(14)
+        .padding(20)
+        .frame(width: 620, height: 420)
     }
 }
 
@@ -431,8 +789,7 @@ struct InfoSheet: View {
 @main
 struct GameBridgeApp: App {
     var body: some Scene {
-        WindowGroup("GameBridge") {
-            ContentView()
-        }
+        Window("GameBridge", id: "main") { ContentView() }
+            .defaultSize(width: 840, height: 740)
     }
 }

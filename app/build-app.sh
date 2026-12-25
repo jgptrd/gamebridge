@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$ROOT}"
 APP="$OUT/GameBridge.app"
 MACOS_MIN="14.6"
+VERSION="$(sed -n 's/^GW_VERSION="\(.*\)"$/\1/p' "$ROOT/lib/common.sh")"
 
 command -v swiftc >/dev/null || {
   echo "swiftc not found. Install the Command Line Tools: xcode-select --install" >&2
@@ -37,8 +38,8 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.jgptrd.gamebridge</string>
   <key>CFBundleExecutable</key><string>GameBridge</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>$MACOS_MIN</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>

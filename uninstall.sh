@@ -40,7 +40,8 @@ done
 set_app_paths
 
 if [ -d "$APP_PATH" ]; then
-  if [ -z "$(plist_get GWVersion)" ] && [ "$FORCE" = 0 ]; then
+  # WFWVersion marks apps built by warframe-macos-wrapper, which have the same layout.
+  if [ -z "$(plist_get GWVersion)" ] && [ -z "$(plist_get WFWVersion)" ] && [ "$FORCE" = 0 ]; then
     die "$APP_PATH was not created by install.sh. Re-run with --force if you really want to remove it."
   fi
   SIZE="$(du -sh "$APP_PATH" 2>/dev/null | cut -f1)"
