@@ -423,8 +423,14 @@ struct GamePage: View {
                 Text(rendererHint)
             }
             Toggle(isOn: Binding(get: { hud }, set: setHud)) { Text(t("Contador de FPS", "FPS counter")) }
-            Toggle(isOn: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) })) {
-                Text(t("Jugar sin internet", "Play with no internet"))
+            LabeledContent {
+                Picker("Internet", selection: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) })) {
+                    Text(t("Permitido", "Allowed")).tag(false)
+                    Text(t("Bloqueado", "Blocked")).tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            } label: {
+                Text("Internet")
                 Text(isOffline
                      ? t("Solo al abrirlo desde aquí. macOS pedirá tu contraseña.",
                          "Only when opened from here. macOS will ask for your password.")
@@ -467,13 +473,13 @@ struct GamePage: View {
         Section {
             LabeledContent {
                 Button(t("Permitir", "Allow")) {
-                    runTask(t("Permitiendo el multijugador", "Allowing multiplayer"),
+                    runTask(t("Permitiendo las conexiones entrantes", "Allowing incoming connections"),
                             "tools/firewall.sh", ["allow", "--name", game.id], nil)
                 }
             } label: {
-                Text(t("Multijugador", "Multiplayer"))
-                Text(t("Evita que macOS pregunte por las conexiones entrantes.",
-                       "Stops macOS from asking about incoming connections."))
+                Text(t("Aviso de conexiones entrantes", "Incoming connections prompt"))
+                Text(t("Permítelas para que macOS deje de preguntar.",
+                       "Allow them so macOS stops asking."))
             }
             LabeledContent {
                 Button(t("Probar", "Test")) {

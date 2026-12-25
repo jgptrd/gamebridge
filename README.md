@@ -31,9 +31,10 @@ el idioma del Mac:
 - **Biblioteca** a la izquierda, con tus juegos, su tamaño y si están abiertos.
 - **Ficha del juego** a la derecha: **Jugar**, gráficos (DXMT / D3DMetal / DXVK),
   contador de FPS, ícono, registro, runtime de VC++ y desinstalar a la Papelera.
-- **Jugar sin internet**: un interruptor por juego que la app recuerda. Actúa al
-  abrir el juego desde GameBridge (macOS pide tu contraseña); si lo abres desde
-  Finder o el Dock, tendrá internet. **Quitar reglas** deshace el bloqueo.
+- **Internet permitido o bloqueado**: se elige por juego y la app lo recuerda. El
+  bloqueo actúa al abrir el juego desde GameBridge (macOS pide tu contraseña); si
+  lo abres desde Finder o el Dock, tendrá internet. **Quitar reglas** deshace el
+  bloqueo.
 - **Añadir juego**: arrastra o elige un instalador (`.exe`/`.msi`) o la carpeta de
   un juego portable. El progreso se ve por pasos y el ícono sale del `.exe`.
 
@@ -110,10 +111,10 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
   borderless en las opciones del propio juego.
 - **DXMT** (default) hace stutter las primeras partidas mientras compila
   shaders; después los cachea. **D3DMetal** con DirectX 12 igual.
-- macOS pregunta si el juego puede "aceptar conexiones entrantes": es el
-  multijugador (P2P). El instalador añade una regla permanente del firewall
+- macOS pregunta si el juego puede "aceptar conexiones entrantes" (otros
+  equipos conectándose al tuyo). El instalador añade una regla permanente del firewall
   (pide tu contraseña una vez); si la saltaste, `tools/firewall.sh allow`.
-- **Jugar sin internet**: `tools/firewall.sh offline --name "Mi Juego"` lanza
+- **Internet bloqueado**: `tools/firewall.sh offline --name "Mi Juego"` lanza
   el juego con el acceso a internet bloqueado (entrada y salida). macOS no
   puede bloquear la salida por app, así que se usa el packet filter (PF): un
   grupo dedicado (`_gamebridge_offline`), reglas que descartan su tráfico, y
