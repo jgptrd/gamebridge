@@ -229,6 +229,14 @@ struct ContentView: View {
                                 }
                                 Button(t("Elegir imagen…", "Choose image…")) { pickIcon(game) }
                             }
+                            Menu(t("Internet", "Internet")) {
+                                Button(t("Jugar sin internet", "Play with no internet")) {
+                                    tool(game, "tools/firewall.sh", ["offline"])
+                                }
+                                Button(t("Permitir multijugador (firewall)", "Allow multiplayer (firewall)")) {
+                                    tool(game, "tools/firewall.sh", ["allow"])
+                                }
+                            }
                             Button(t("Ver log del juego", "View game log")) { tool(game, "tools/game-log.sh", ["show"], info: true) }
                             Button(t("Instalar runtime VC++ (si el juego no abre)",
                                      "Install VC++ runtime (if the game won't open)")) { tool(game, "tools/vcredist.sh", []) }
@@ -243,6 +251,18 @@ struct ContentView: View {
                 .listStyle(.inset)
                 .frame(minHeight: 140)
             }
+            HStack(spacing: 10) {
+                Image(systemName: "network.slash").foregroundStyle(.secondary)
+                Text(t("Bloqueo de internet:", "Internet block:"))
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button(t("Probar", "Test")) { firewallGlobal("test", t("Probando el bloqueo…", "Testing the block…")) }
+                Button(t("Quitar reglas", "Remove rules")) { firewallGlobal("online", t("Quitando las reglas…", "Removing the rules…")) }
+                Text(t("Las reglas se cargan con «Jugar sin internet» y se quitan aquí o al reiniciar.",
+                       "Rules load with “Play with no internet” and go away here or on reboot."))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .padding(.top, 4)
         }
     }
 
@@ -323,6 +343,11 @@ struct ContentView: View {
             showTask = true
             runner.run(title: game.id + " — " + script, script: script, args: args, onDone: onDone)
         }
+    }
+
+    func firewallGlobal(_ cmd: String, _ title: String) {
+        showTask = true
+        runner.run(title: title, script: "tools/firewall.sh", args: [cmd])
     }
 
     func uninstall(_ game: Game) {

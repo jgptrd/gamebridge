@@ -78,7 +78,6 @@ EOF
 case "$ACTION" in
 
 status)
-  set_app_paths 2>/dev/null || true
   if fw_on; then
     echo "macOS firewall (incoming): on — tools/firewall.sh allow adds the permanent rule"
   else
