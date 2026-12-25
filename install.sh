@@ -260,6 +260,9 @@ if [ "$SANDBOX" = 1 ]; then
   ok "Z: drive removed (the game only sees C:)"
 fi
 mole_protect
+if ! "$ROOT/tools/firewall.sh" allow --name "$APP_NAME" --dir "$APP_DIR"; then
+  true  # declined or failed: the game still runs, macOS will just ask
+fi
 
 echo
 printf '%sDone.%s %s\n' "$C_GRN" "$C_OFF" "$APP_PATH"

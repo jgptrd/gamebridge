@@ -86,6 +86,7 @@ tools/renderer.sh --name "Mi Juego" d3dmetal     # cambiar backend (dxmt | d3dme
 tools/hud.sh      --name "Mi Juego" on           # contador de FPS
 tools/set-exe.sh  --name "Mi Juego"              # listar/cambiar el .exe que corre la app
 tools/icon.sh     --name "Mi Juego" from-exe     # ícono desde el .exe (o pásale una imagen)
+tools/firewall.sh --name "Mi Juego" allow        # regla permanente del firewall (sin más diálogos)
 tools/perf.sh     --name "Mi Juego"              # CPU/RAM del juego en vivo (--log guarda historial)
 tools/game-log.sh --name "Mi Juego" show         # logs del propio juego (list | show | follow)
 tools/vcredist.sh --name "Mi Juego"              # instalar el runtime VC++ oficial de Microsoft
@@ -104,6 +105,9 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
   borderless en las opciones del propio juego.
 - **DXMT** (default) hace stutter las primeras partidas mientras compila
   shaders; después los cachea. **D3DMetal** con DirectX 12 igual.
+- macOS pregunta si el juego puede "aceptar conexiones entrantes": es el
+  multijugador (P2P). El instalador añade una regla permanente del firewall
+  (pide tu contraseña una vez); si la saltaste, `tools/firewall.sh allow`.
 - Si el juego no abre, mira el log que indica `tools/status.sh` y prueba
   `tools/vcredist.sh` (falta de VC++ runtime es la causa más común) o cambia
   de renderer.
