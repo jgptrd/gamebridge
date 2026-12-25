@@ -1,8 +1,7 @@
 // GameBridge — on-screen counter: FPS, load, temperatures and fan over the game.
 // macOS 15's own counter (the Metal HUD) cannot choose what it shows and has no
-// sensors, but it is the only source of FPS: it logs every frame while it is on.
-// It cannot be hidden, moved or resized either: at the top right this panel covers
-// it, and anywhere else both are visible. Without FPS the HUD stays off.
+// sensors. When a game is opened from GameBridge, this panel reads the frames the
+// HUD logs and adds the Mac's sensors.
 // Nothing here needs administrator rights or changes any setting of the Mac.
 
 import SwiftUI
@@ -12,10 +11,10 @@ import IOKit
 // MARK: - What can be shown
 
 enum Metric: String, CaseIterable, Identifiable {
-    case fps, frameTime, gpuTime, cpuUse, gpuUse, memory, cpuTemp, gpuTemp, fan, power
+    case fps, frameTime, cpuUse, gpuUse, memory, cpuTemp, gpuTemp, fan, power
     var id: String { rawValue }
 
-    static let performance: [Metric] = [.fps, .frameTime, .gpuTime]
+    static let performance: [Metric] = [.fps, .frameTime]
     static let load: [Metric] = [.cpuUse, .gpuUse, .memory]
     static let sensors: [Metric] = [.cpuTemp, .gpuTemp, .fan, .power]
     static let standard: Set<Metric> = [.fps, .cpuTemp, .gpuTemp, .fan]
@@ -24,7 +23,6 @@ enum Metric: String, CaseIterable, Identifiable {
         switch self {
         case .fps: return "FPS"
         case .frameTime: return t("Tiempo por fotograma", "Frame time")
-        case .gpuTime: return t("Tiempo de GPU por fotograma", "GPU time per frame")
         case .cpuUse: return t("Uso de CPU", "CPU usage")
         case .gpuUse: return t("Uso de GPU", "GPU usage")
         case .memory: return t("Memoria del juego", "Game memory")
@@ -40,7 +38,6 @@ enum Metric: String, CaseIterable, Identifiable {
         switch self {
         case .fps: return "FPS"
         case .frameTime: return t("Fotograma", "Frame")
-        case .gpuTime: return t("GPU/fotog.", "GPU/frame")
         case .cpuUse, .cpuTemp: return "CPU"
         case .gpuUse, .gpuTemp: return "GPU"
         case .memory: return "RAM"
@@ -53,7 +50,7 @@ enum Metric: String, CaseIterable, Identifiable {
         guard let v else { return "—" }
         switch self {
         case .fps: return String(format: "%.0f", v)
-        case .frameTime, .gpuTime: return String(format: "%.1f ms", v)
+        case .frameTime: return String(format: "%.1f ms", v)
         case .cpuUse, .gpuUse: return String(format: "%.0f %%", v)
         case .memory: return String(format: "%.1f GB", v)
         case .cpuTemp, .gpuTemp: return String(format: "%.0f °C", v)
@@ -244,20 +241,21 @@ final class SystemSampler: @unchecked Sendable {
 
 // MARK: - Frames
 
-struct FrameSample: Equatable { let pid: pid_t; let fps, frameTime, gpuTime: Double }
+/// macOS's counter logs about once a second: "2026-… 12:29:01.260 Df wine[PID:TID]
+/// (…) metal-HUD: frame number, …". Only the number is used: once the counter is
+/// hidden with Shift+F9 it stays right, while the times after it stop updating.
+struct FrameMark: Equatable { let pid: pid_t; let frame: Int; let time: Double }
 
-/// One line per second: "Game.exe[PID:TID] … metal-HUD: first frame, …, …, interval, GPU, interval, GPU…"
-/// Long lines are cut by the system log, so the last pair is never trusted.
-func parseFrames(_ line: Substring) -> FrameSample? {
-    guard let mark = line.range(of: "metal-HUD: "),
-          let m = line[..<mark.lowerBound].firstMatch(of: #/\[(\d+):[0-9a-f]+\]/#), let pid = pid_t(m.1) else { return nil }
-    let values = line[mark.upperBound...].split(separator: ",").dropFirst(3).dropLast(2).map { Double($0) ?? 0 }
-    var interval = 0.0, gpu = 0.0, n = 0.0
-    for i in stride(from: 0, to: values.count - 1, by: 2) where values[i] > 0 {
-        interval += values[i]; gpu += values[i + 1]; n += 1
-    }
-    guard n > 0 else { return nil }
-    return FrameSample(pid: pid, fps: 1000 * n / interval, frameTime: interval / n, gpuTime: gpu / n)
+func parseFrames(_ line: Substring) -> FrameMark? {
+    guard let m = line.firstMatch(of: #/ (\d+):(\d+):(\d+\.\d+) .*?\[(\d+):[0-9a-f]+\].*?metal-HUD: (\d+),/#),
+          let h = Double(m.1), let min = Double(m.2), let s = Double(m.3),
+          let pid = pid_t(m.4), let frame = Int(m.5) else { return nil }
+    return FrameMark(pid: pid, frame: frame, time: h * 3600 + min * 60 + s)
+}
+
+func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
+    guard a.pid == b.pid, b.frame > a.frame, b.time - a.time > 0.3 else { return nil }
+    return Double(b.frame - a.frame) / (b.time - a.time)
 }
 
 // MARK: - Monitor
@@ -286,7 +284,8 @@ func parseFrames(_ line: Substring) -> FrameSample? {
     private var seenRunning = false
     private var logProcess: Process?
     private var logPending = Data()
-    private var frames: (sample: FrameSample, at: Date)?
+    private var lastMark: FrameMark?
+    private var frames: (fps: Double, at: Date)?
     private var activity: NSObjectProtocol?
     private var panel: NSPanel?
 
@@ -318,21 +317,13 @@ func parseFrames(_ line: Substring) -> FrameSample? {
     var visible: [Metric] { Metric.allCases.filter { shown.contains($0) && available($0) } }
 
     var wantsFrames: Bool { visible.contains { Metric.performance.contains($0) } }
-    /// macOS's counter must be on to read frames, or when this panel cannot show FPS.
-    var needsHUD: Bool { wantsFrames || visible.isEmpty || !canReadFrames }
-    var coversHUD: Bool { wantsFrames && spot == .topRight }
-    /// macOS 15 draws it 240 x 160 points, 16 from the right edge and 10 from the top.
-    static let coverSize = NSSize(width: 246, height: 164)
-    static let maxScale = 1.6
-
-    /// Big enough to fill the covered area when only a few items are chosen.
-    var effectiveScale: Double {
-        guard coversHUD else { return scale }
-        return max(scale, min(Self.maxScale, Self.coverSize.height / (18.7 * Double(visible.count) + 16)))
+    /// Settings for the game's process; GB_HUD is applied by the hook tools/hud.sh adds.
+    /// Frames are only logged reliably if macOS's counter starts visible, so with FPS
+    /// it is on until Shift+F9 is pressed in the game; without FPS it never shows.
+    var environment: [String: String] {
+        if visible.isEmpty || !canReadFrames { return [:] }
+        return wantsFrames ? ["GB_HUD": "1", "MTL_HUD_LOG_ENABLED": "1"] : ["GB_HUD": "0"]
     }
-
-    /// Settings for the game's process.
-    var environment: [String: String] { wantsFrames ? ["MTL_HUD_LOG_ENABLED": "1"] : [:] }
 
     // MARK: Session
 
@@ -351,7 +342,7 @@ func parseFrames(_ line: Substring) -> FrameSample? {
     func end() {
         logProcess?.terminate(); logProcess = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
-        activity = nil; frames = nil; seenRunning = false; game = nil
+        activity = nil; frames = nil; lastMark = nil; seenRunning = false; game = nil
         UserDefaults.standard.removeObject(forKey: "panelGame")
         panel?.orderOut(nil)
         updateTimer()
@@ -394,7 +385,12 @@ func parseFrames(_ line: Substring) -> FrameSample? {
         let text = String(decoding: logPending[logPending.startIndex...end], as: UTF8.self)
         logPending = Data(logPending[logPending.index(after: end)...])
         for line in text.split(separator: "\n") {
-            if let s = parseFrames(line) { frames = (s, Date()) }
+            guard let mark = parseFrames(line) else { continue }
+            if let last = lastMark, last.pid == mark.pid {
+                guard mark.time - last.time > 0.3 || mark.frame < last.frame else { continue }
+                if let fps = framesPerSecond(last, mark) { frames = (fps, Date()) }
+            }
+            lastMark = mark
         }
     }
 
@@ -414,7 +410,7 @@ func parseFrames(_ line: Substring) -> FrameSample? {
         sampling = false
         var v = system
         if let f = frames, Date().timeIntervalSince(f.at) < 3 {
-            v[.fps] = f.sample.fps; v[.frameTime] = f.sample.frameTime; v[.gpuTime] = f.sample.gpuTime
+            v[.fps] = f.fps; v[.frameTime] = 1000 / f.fps
         }
         values = v
         refreshPanel()
@@ -488,13 +484,11 @@ struct PanelView: View {
     @ObservedObject var monitor: Monitor
 
     var body: some View {
-        let s = monitor.effectiveScale
-        let covers = monitor.coversHUD
+        let s = monitor.scale
         Grid(alignment: .leading, horizontalSpacing: 14 * s, verticalSpacing: 3 * s) {
             ForEach(monitor.visible) { m in
                 GridRow {
                     Text(m.tag).foregroundStyle(.white.opacity(0.7))
-                        .frame(maxWidth: covers ? .infinity : nil, alignment: .leading)
                     Text(m.text(monitor.values[m])).monospacedDigit().foregroundStyle(.white)
                         .fontWeight(.semibold)
                         .frame(minWidth: 66 * s, alignment: .trailing)
@@ -504,8 +498,7 @@ struct PanelView: View {
         }
         .font(.system(size: 13 * s, weight: .medium))
         .padding(.horizontal, 12 * s).padding(.vertical, 8 * s)
-        .frame(minWidth: covers ? Monitor.coverSize.width : nil, minHeight: covers ? Monitor.coverSize.height : nil)
-        .background(.black.opacity(covers ? 1 : 0.62), in: RoundedRectangle(cornerRadius: 8))
+        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8 * s))
         .fixedSize()
     }
 }
@@ -522,19 +515,19 @@ struct CounterSheet: View {
                 section(t("Carga", "Load"), Metric.load)
                 section(t("Sensores del Mac", "Mac sensors"), Metric.sensors)
                 Section {
-                    Picker(selection: $monitor.spot) {
+                    Picker(t("Posición", "Position"), selection: $monitor.spot) {
                         ForEach(Spot.allCases) { Text($0.name).tag($0) }
-                    } label: {
-                        Text(t("Posición", "Position"))
-                        if monitor.wantsFrames && !monitor.coversHUD {
-                            Text(t("Con datos de rendimiento también verás el contador de macOS, arriba a la derecha. Solo en esa esquina queda tapado.",
-                                   "With performance data you will also see macOS's counter at the top right. Only that corner covers it."))
-                        }
                     }
                     Picker(t("Tamaño", "Size"), selection: $monitor.scale) {
                         Text(t("Pequeño", "Small")).tag(0.85)
                         Text(t("Normal", "Normal")).tag(1.0)
                         Text(t("Grande", "Large")).tag(1.4)
+                    }
+                } footer: {
+                    if monitor.wantsFrames {
+                        Text(t("Con FPS, el contador de macOS también sale arriba a la derecha. Pulsa Mayús+F9 en el juego para ocultarlo.",
+                               "With FPS, macOS's own counter also shows at the top right. Press Shift+F9 in the game to hide it."))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }

@@ -140,7 +140,7 @@ offline)
   trap 'rm -rf "$WORK"' EXIT
   pf_rules >"$WORK/rules"
   # sudo starts with a clean environment; keep the FPS counter's settings only.
-  HUD_ENV="$(env | grep -E '^MTL_HUD_[A-Z_]+=[0-9.]+$' | tr '\n' ' ' || true)"
+  HUD_ENV="$(env | grep -E '^(GB_HUD=[01]|MTL_HUD_LOG_ENABLED=1)$' | tr '\n' ' ' || true)"
   {
     echo "set -e"
     echo "RULES='$WORK/rules'"

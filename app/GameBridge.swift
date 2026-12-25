@@ -146,8 +146,7 @@ struct Game: Identifiable, Equatable {
     let id: String   // app name without .app
     let url: URL
     var renderer: String
-    var hud: Bool      // counter wanted
-    var macHUD: Bool   // macOS's own counter is on in the wrapper
+    var hud: Bool
 }
 
 @MainActor final class Library: ObservableObject {
@@ -155,8 +154,6 @@ struct Game: Identifiable, Equatable {
     @Published var sizes: [String: String] = [:]
     @Published var running: Set<String> = []
     @Published var icons: [String: NSImage] = [:]
-    /// Games with the counter on whose wrapper has macOS's own counter off.
-    private var counters = Set(UserDefaults.standard.stringArray(forKey: "counterGames") ?? [])
     @Published var offline: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "offlineGames") ?? [])
 
     func reload() {
@@ -164,10 +161,9 @@ struct Game: Identifiable, Equatable {
         games = items.filter { $0.pathExtension == "app" }.map { url in
             let plist = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) ?? [:]
             func on(_ key: String) -> Bool { "\(plist[key] ?? "")" == "1" }
-            let id = url.deletingPathExtension().lastPathComponent
-            return Game(id: id, url: url,
+            return Game(id: url.deletingPathExtension().lastPathComponent, url: url,
                         renderer: on("D3DMETAL") ? "d3dmetal" : on("DXVK") ? "dxvk" : "dxmt",
-                        hud: on("METAL_HUD") || counters.contains(id), macHUD: on("METAL_HUD"))
+                        hud: on("METAL_HUD"))
         }
         .sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
         for g in games { icons[g.id] = Self.icon(of: g.url) }
@@ -198,11 +194,6 @@ struct Game: Identifiable, Equatable {
         let out = await capture(command("/bin/ps", ["-axo", "command="])).output
         let now = Set(games.filter { out.contains($0.url.path + "/Contents/SharedSupport/wine/") }.map(\.id))
         if now != running { running = now }
-    }
-
-    func setCounter(_ id: String, _ on: Bool) {
-        if on { counters.insert(id) } else { counters.remove(id) }
-        UserDefaults.standard.set(counters.sorted(), forKey: "counterGames")
     }
 
     func setOffline(_ id: String, _ on: Bool) {
@@ -355,6 +346,8 @@ struct GamePage: View {
     var counterHint: String {
         monitor.visible.isEmpty
             ? t("Sin datos elegidos: se verá el contador de macOS.", "Nothing chosen: macOS's own counter will show.")
+            : monitor.wantsFrames
+            ? t("En el juego, Mayús+F9 oculta el contador de macOS.", "In the game, Shift+F9 hides macOS's own counter.")
             : t("Deja GameBridge abierto mientras juegas.", "Keep GameBridge open while you play.")
     }
 
@@ -388,7 +381,7 @@ struct GamePage: View {
             Button(t("Desinstalar", "Uninstall"), role: .destructive) {
                 runTask(t("Desinstalando \(game.id)", "Uninstalling \(game.id)"), "uninstall.sh",
                         ["--name", game.id, "--yes"]) { ok in
-                    if ok { library.setOffline(game.id, false); library.setCounter(game.id, false) }
+                    if ok { library.setOffline(game.id, false) }
                     library.reload()
                 }
             }
@@ -526,23 +519,18 @@ struct GamePage: View {
 
     func play() {
         guard !isRunning else { NSWorkspace.shared.open(game.url); return }
-        // What the counter shows may have changed since this game was last opened.
-        if hud, game.macHUD != monitor.needsHUD {
-            launching = true
-            Task {
-                library.setCounter(game.id, true)
-                _ = await capture(scriptProcess("tools/hud.sh", [monitor.needsHUD ? "on" : "off", "--name", game.id]))
-                launching = false
-                library.reload()
-                launch()
-            }
-        } else { launch() }
+        guard hud, !monitor.visible.isEmpty else { launch([:]); return }
+        launching = true
+        Task {
+            // If the hook cannot be added the game opens with macOS's own counter.
+            let hook = await capture(scriptProcess("tools/hud.sh", ["hook", "--name", game.id]))
+            launching = false
+            monitor.begin(game.id)
+            launch(hook.code == 0 ? monitor.environment : [:])
+        }
     }
 
-    func launch() {
-        let counter = hud && !monitor.visible.isEmpty
-        if counter { monitor.begin(game.id) }
-        let environment = counter ? monitor.environment : [:]
+    func launch(_ environment: [String: String]) {
         guard isOffline else {
             let config = NSWorkspace.OpenConfiguration()
             config.environment = environment
@@ -576,8 +564,7 @@ struct GamePage: View {
 
     func setHud(_ on: Bool) {
         hud = on
-        library.setCounter(game.id, on)
-        quiet("tools/hud.sh", [on && monitor.needsHUD ? "on" : "off"])
+        quiet("tools/hud.sh", [on ? "on" : "off"])
     }
 
     /// Quick settings: no window on success; on failure, explain and show the real state.

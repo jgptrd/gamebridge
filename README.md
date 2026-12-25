@@ -34,9 +34,9 @@ el idioma del Mac:
 - **Contador sobre el juego**, con los datos que elijas: FPS, tiempo por
   fotograma, uso de CPU y GPU, memoria, temperaturas, ventilador y consumo. Sale
   al abrir el juego desde GameBridge, que debe seguir abierto, y va en la posición
-  y tamaño que prefieras. Los FPS salen del contador de macOS, que no se puede
-  ocultar: arriba a la derecha el panel lo tapa; en otro sitio se ven los dos.
-  También requieren un usuario administrador.
+  y tamaño que prefieras. Los FPS se leen del contador de macOS (Metal HUD), que
+  también sale arriba a la derecha: **Mayús+F9** lo oculta dentro del juego. Si no
+  eliges FPS, no aparece. Los FPS requieren un usuario administrador.
 - **Internet permitido o bloqueado**: se elige por juego y la app lo recuerda. El
   bloqueo actúa al abrir el juego desde GameBridge (macOS pide tu contraseña); si
   lo abres desde Finder o el Dock, tendrá internet. **Quitar reglas** deshace el
