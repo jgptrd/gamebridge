@@ -290,6 +290,8 @@ struct ContentView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
         .safeAreaInset(edge: .bottom) {
             Button { adding = true } label: {
                 Label(t("Añadir juego", "Add game"), systemImage: "plus").frame(maxWidth: .infinity)
