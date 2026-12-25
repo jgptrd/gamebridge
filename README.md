@@ -31,6 +31,12 @@ el idioma del Mac:
 - **Biblioteca** a la izquierda, con tus juegos, su tamaño y si están abiertos.
 - **Ficha del juego** a la derecha: **Jugar**, gráficos (DXMT / D3DMetal / DXVK),
   contador de FPS, ícono, registro, runtime de VC++ y desinstalar a la Papelera.
+- **Contador sobre el juego**, con los datos que elijas: FPS, tiempo por
+  fotograma, uso de CPU y GPU, memoria, temperaturas, ventilador y consumo. Sale
+  al abrir el juego desde GameBridge, que debe seguir abierto, y va en la posición
+  y tamaño que prefieras. Los FPS salen del contador de macOS, que no se puede
+  ocultar: arriba a la derecha el panel lo tapa; en otro sitio se ven los dos.
+  También requieren un usuario administrador.
 - **Internet permitido o bloqueado**: se elige por juego y la app lo recuerda. El
   bloqueo actúa al abrir el juego desde GameBridge (macOS pide tu contraseña); si
   lo abres desde Finder o el Dock, tendrá internet. **Quitar reglas** deshace el

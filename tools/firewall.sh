@@ -139,11 +139,13 @@ offline)
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/gw.XXXXXX")"
   trap 'rm -rf "$WORK"' EXIT
   pf_rules >"$WORK/rules"
+  # sudo starts with a clean environment; keep the FPS counter's settings only.
+  HUD_ENV="$(env | grep -E '^MTL_HUD_[A-Z_]+=[0-9.]+$' | tr '\n' ' ' || true)"
   {
     echo "set -e"
     echo "RULES='$WORK/rules'"
     emit_setup
-    printf 'sudo -H -u %q -g %q /usr/bin/nohup %q >/dev/null 2>&1 </dev/null &\n' "$USER" "$OFFLINE_GROUP" "$BIN"
+    printf 'sudo -H -u %q -g %q /usr/bin/env '"$HUD_ENV"'/usr/bin/nohup %q >/dev/null 2>&1 </dev/null &\n' "$USER" "$OFFLINE_GROUP" "$BIN"
     echo "echo GB_OFFLINE_OK"
   } >"$WORK/root.sh"
   info "macOS will ask for your administrator password to block the game's internet."

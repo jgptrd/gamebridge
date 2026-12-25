@@ -146,7 +146,8 @@ struct Game: Identifiable, Equatable {
     let id: String   // app name without .app
     let url: URL
     var renderer: String
-    var hud: Bool
+    var hud: Bool      // counter wanted
+    var macHUD: Bool   // macOS's own counter is on in the wrapper
 }
 
 @MainActor final class Library: ObservableObject {
@@ -154,6 +155,8 @@ struct Game: Identifiable, Equatable {
     @Published var sizes: [String: String] = [:]
     @Published var running: Set<String> = []
     @Published var icons: [String: NSImage] = [:]
+    /// Games with the counter on whose wrapper has macOS's own counter off.
+    private var counters = Set(UserDefaults.standard.stringArray(forKey: "counterGames") ?? [])
     @Published var offline: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "offlineGames") ?? [])
 
     func reload() {
@@ -161,9 +164,10 @@ struct Game: Identifiable, Equatable {
         games = items.filter { $0.pathExtension == "app" }.map { url in
             let plist = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) ?? [:]
             func on(_ key: String) -> Bool { "\(plist[key] ?? "")" == "1" }
-            return Game(id: url.deletingPathExtension().lastPathComponent, url: url,
+            let id = url.deletingPathExtension().lastPathComponent
+            return Game(id: id, url: url,
                         renderer: on("D3DMETAL") ? "d3dmetal" : on("DXVK") ? "dxvk" : "dxmt",
-                        hud: on("METAL_HUD"))
+                        hud: on("METAL_HUD") || counters.contains(id), macHUD: on("METAL_HUD"))
         }
         .sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
         for g in games { icons[g.id] = Self.icon(of: g.url) }
@@ -194,6 +198,11 @@ struct Game: Identifiable, Equatable {
         let out = await capture(command("/bin/ps", ["-axo", "command="])).output
         let now = Set(games.filter { out.contains($0.url.path + "/Contents/SharedSupport/wine/") }.map(\.id))
         if now != running { running = now }
+    }
+
+    func setCounter(_ id: String, _ on: Bool) {
+        if on { counters.insert(id) } else { counters.remove(id) }
+        UserDefaults.standard.set(counters.sorted(), forKey: "counterGames")
     }
 
     func setOffline(_ id: String, _ on: Bool) {
@@ -312,12 +321,14 @@ struct ContentView: View {
 struct GamePage: View {
     let game: Game
     @ObservedObject var library: Library
+    @ObservedObject private var monitor = Monitor.shared
     let runTask: (String, String, [String], ((Bool) -> Void)?) -> Void
 
     @State private var renderer: String
     @State private var hud: Bool
     @State private var launching = false
     @State private var confirmUninstall = false
+    @State private var choosingMetrics = false
     @State private var info: Message?
     @State private var failure: Message?
 
@@ -339,6 +350,12 @@ struct GamePage: View {
         case "dxvk": return t("Para juegos viejos (DirectX 8, 9 y 10).", "For older games (DirectX 8, 9 and 10).")
         default: return t("Recomendado para DirectX 11.", "Recommended for DirectX 11.")
         }
+    }
+
+    var counterHint: String {
+        monitor.visible.isEmpty
+            ? t("Sin datos elegidos: se verá el contador de macOS.", "Nothing chosen: macOS's own counter will show.")
+            : t("Deja GameBridge abierto mientras juegas.", "Keep GameBridge open while you play.")
     }
 
     var body: some View {
@@ -363,6 +380,7 @@ struct GamePage: View {
             .toggleStyle(.switch)
         }
         .sheet(item: $info) { InfoSheet(message: $0) { info = nil } }
+        .sheet(isPresented: $choosingMetrics) { CounterSheet(monitor: monitor) { choosingMetrics = false } }
         .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") {}
         } message: { Text(failure?.text ?? "") }
@@ -370,7 +388,7 @@ struct GamePage: View {
             Button(t("Desinstalar", "Uninstall"), role: .destructive) {
                 runTask(t("Desinstalando \(game.id)", "Uninstalling \(game.id)"), "uninstall.sh",
                         ["--name", game.id, "--yes"]) { ok in
-                    if ok { library.setOffline(game.id, false) }
+                    if ok { library.setOffline(game.id, false); library.setCounter(game.id, false) }
                     library.reload()
                 }
             }
@@ -422,7 +440,14 @@ struct GamePage: View {
                 Text(t("Gráficos", "Graphics"))
                 Text(rendererHint)
             }
-            Toggle(isOn: Binding(get: { hud }, set: setHud)) { Text(t("Contador de FPS", "FPS counter")) }
+            LabeledContent {
+                if hud { Button(t("Elegir datos…", "Choose data…")) { choosingMetrics = true } }
+                Toggle(t("Contador de FPS", "FPS counter"), isOn: Binding(get: { hud }, set: setHud)).labelsHidden()
+            } label: {
+                Text(t("Contador de FPS", "FPS counter"))
+                Text(hud ? counterHint : t("FPS, temperaturas y ventilador sobre el juego.",
+                                           "FPS, temperatures and fan over the game."))
+            }
             LabeledContent {
                 Picker("Internet", selection: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) })) {
                     Text(t("Permitido", "Allowed")).tag(false)
@@ -500,11 +525,43 @@ struct GamePage: View {
     // MARK: Actions
 
     func play() {
-        guard isOffline, !isRunning else { NSWorkspace.shared.open(game.url); return }
+        guard !isRunning else { NSWorkspace.shared.open(game.url); return }
+        // What the counter shows may have changed since this game was last opened.
+        if hud, game.macHUD != monitor.needsHUD {
+            launching = true
+            Task {
+                library.setCounter(game.id, true)
+                _ = await capture(scriptProcess("tools/hud.sh", [monitor.needsHUD ? "on" : "off", "--name", game.id]))
+                launching = false
+                library.reload()
+                launch()
+            }
+        } else { launch() }
+    }
+
+    func launch() {
+        let counter = hud && !monitor.visible.isEmpty
+        if counter { monitor.begin(game.id) }
+        let environment = counter ? monitor.environment : [:]
+        guard isOffline else {
+            let config = NSWorkspace.OpenConfiguration()
+            config.environment = environment
+            NSWorkspace.shared.openApplication(at: game.url, configuration: config) { _, error in
+                guard let error else { return }
+                Task { @MainActor in
+                    monitor.end()
+                    failure = Message(title: t("El juego no se abrió", "The game was not opened"), text: error.localizedDescription)
+                }
+            }
+            return
+        }
         launching = true
         Task {
-            let r = await capture(scriptProcess("tools/firewall.sh", ["offline", "--name", game.id]))
+            let p = scriptProcess("tools/firewall.sh", ["offline", "--name", game.id])
+            p.environment?.merge(environment) { $1 }
+            let r = await capture(p)
             launching = false
+            if r.code != 0 { monitor.end() }
             await library.refreshRunning()
             if r.code != 0 {
                 failure = Message(title: t("El juego no se abrió", "The game was not opened"), text: lastLine(r.output))
@@ -519,7 +576,8 @@ struct GamePage: View {
 
     func setHud(_ on: Bool) {
         hud = on
-        quiet("tools/hud.sh", [on ? "on" : "off"])
+        library.setCounter(game.id, on)
+        quiet("tools/hud.sh", [on && monitor.needsHUD ? "on" : "off"])
     }
 
     /// Quick settings: no window on success; on failure, explain and show the real state.
@@ -792,10 +850,21 @@ struct InfoSheet: View {
 
 // MARK: - App
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Closing the window must not take the counter away from an open game.
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool {
+        MainActor.assumeIsolated { Monitor.shared.game == nil }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { Monitor.shared.shutdown() }
+    }
+}
+
 @main
 struct GameBridgeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
         Window("GameBridge", id: "main") { ContentView() }
-            .defaultSize(width: 840, height: 740)
+            .defaultSize(width: 840, height: 770)
     }
 }
