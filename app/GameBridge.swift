@@ -346,8 +346,6 @@ struct GamePage: View {
     var counterHint: String {
         monitor.visible.isEmpty
             ? t("Sin datos elegidos: se verá el contador de macOS.", "Nothing chosen: macOS's own counter will show.")
-            : monitor.wantsFrames
-            ? t("En el juego, Mayús+F9 oculta el contador de macOS.", "In the game, Shift+F9 hides macOS's own counter.")
             : t("Deja GameBridge abierto mientras juegas.", "Keep GameBridge open while you play.")
     }
 
@@ -522,11 +520,12 @@ struct GamePage: View {
         guard hud, !monitor.visible.isEmpty else { launch([:]); return }
         launching = true
         Task {
-            // If the hook cannot be added the game opens with macOS's own counter.
+            // If the hook cannot be added, macOS's own counter shows instead of the panel.
             let hook = await capture(scriptProcess("tools/hud.sh", ["hook", "--name", game.id]))
             launching = false
+            guard hook.code == 0 else { launch([:]); return }
             monitor.begin(game.id)
-            launch(hook.code == 0 ? monitor.environment : [:])
+            launch(monitor.environment)
         }
     }
 
@@ -841,9 +840,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closing the window must not take the counter away from an open game.
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool {
         MainActor.assumeIsolated { Monitor.shared.game == nil }
-    }
-    func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { Monitor.shared.shutdown() }
     }
 }
 

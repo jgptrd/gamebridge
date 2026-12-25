@@ -1,7 +1,7 @@
 // GameBridge — on-screen counter: FPS, load, temperatures and fan over the game.
-// macOS 15's own counter (the Metal HUD) cannot choose what it shows and has no
-// sensors. When a game is opened from GameBridge, this panel reads the frames the
-// HUD logs and adds the Mac's sensors.
+// macOS's own counter (the Metal HUD) cannot be moved freely, cannot choose what it
+// shows and has no sensors. When a game is opened from GameBridge this panel takes
+// its place and that one stays off.
 // Nothing here needs administrator rights or changes any setting of the Mac.
 
 import SwiftUI
@@ -185,13 +185,17 @@ final class SMC {
     }
 }
 
-/// Everything that does not come from the game's frames. Used from one queue only.
+/// Everything the panel can show. Used from one queue only.
 final class SystemSampler: @unchecked Sendable {
     let smc = SMC()
+    let screen = ScreenFrames()
     private var lastTicks: (busy: Double, total: Double)?
 
     func sample(pid: pid_t?) -> [Metric: Double] {
         var r: [Metric: Double] = [:]
+        if pid == nil { screen.reset() } else if let fps = screen.rate() {
+            r[.fps] = fps; r[.frameTime] = 1000 / fps
+        }
         r[.cpuUse] = cpuUse()
         r[.gpuUse] = gpuUse()
         r[.memory] = pid.flatMap(memory)
@@ -241,21 +245,42 @@ final class SystemSampler: @unchecked Sendable {
 
 // MARK: - Frames
 
-/// macOS's counter logs about once a second: "2026-… 12:29:01.260 Df wine[PID:TID]
-/// (…) metal-HUD: frame number, …". Only the number is used: once the counter is
-/// hidden with Shift+F9 it stays right, while the times after it stop updating.
-struct FrameMark: Equatable { let pid: pid_t; let frame: Int; let time: Double }
+/// Frames that reach the screen, counted by macOS's window server. With a game in
+/// front that is the game's frame rate, up to the screen's refresh rate; it needs
+/// nothing from the game. The functions are not public, so they are looked up when
+/// the app runs, and FPS are not offered if a macOS version lacks them.
+final class ScreenFrames {
+    private typealias Connection = @convention(c) () -> Int32
+    private typealias Count = @convention(c) (Int32, UnsafeMutablePointer<UInt64>, UnsafeMutablePointer<Double>) -> Int32
+    private let connection: Connection?
+    private let count: Count?
+    private var last: (frames: UInt64, time: Double)?
 
-func parseFrames(_ line: Substring) -> FrameMark? {
-    guard let m = line.firstMatch(of: #/ (\d+):(\d+):(\d+\.\d+) .*?\[(\d+):[0-9a-f]+\].*?metal-HUD: (\d+),/#),
-          let h = Double(m.1), let min = Double(m.2), let s = Double(m.3),
-          let pid = pid_t(m.4), let frame = Int(m.5) else { return nil }
-    return FrameMark(pid: pid, frame: frame, time: h * 3600 + min * 60 + s)
-}
+    init() {
+        let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+        let find = { (name: String) in lib.flatMap { dlsym($0, name) } }
+        connection = find("SLSMainConnectionID").map { unsafeBitCast($0, to: Connection.self) }
+        count = find("SLSGetPerformanceTotalUpdateCount").map { unsafeBitCast($0, to: Count.self) }
+        works = read() != nil
+    }
 
-func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
-    guard a.pid == b.pid, b.frame > a.frame, b.time - a.time > 0.3 else { return nil }
-    return Double(b.frame - a.frame) / (b.time - a.time)
+    private(set) var works = false
+
+    private func read() -> (frames: UInt64, time: Double)? {
+        guard let connection, let count else { return nil }
+        var frames: UInt64 = 0, time = 0.0
+        return count(connection(), &frames, &time) == 0 && time > 0 ? (frames, time) : nil
+    }
+
+    /// Average since the previous call.
+    func rate() -> Double? {
+        let now = read()
+        defer { last = now }
+        guard let now, let last, now.time - last.time > 0.3, now.frames > last.frames else { return nil }
+        return Double(now.frames - last.frames) / (now.time - last.time)
+    }
+
+    func reset() { last = nil }
 }
 
 // MARK: - Monitor
@@ -271,8 +296,7 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
     @Published private(set) var game: String?
 
     let hasFan: Bool
-    /// macOS only lets administrators read the system log, where the frames are.
-    let canReadFrames: Bool
+    let hasFrames: Bool
 
     private let sampler = SystemSampler()
     private let queue = DispatchQueue(label: "gamebridge.sensors", qos: .utility)
@@ -282,10 +306,6 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
     private var ticks = 0
     private var started = Date.distantPast
     private var seenRunning = false
-    private var logProcess: Process?
-    private var logPending = Data()
-    private var lastMark: FrameMark?
-    private var frames: (fps: Double, at: Date)?
     private var activity: NSObjectProtocol?
     private var panel: NSPanel?
 
@@ -295,9 +315,7 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
         spot = d.string(forKey: "panelSpot").flatMap(Spot.init) ?? .topRight
         scale = d.object(forKey: "panelScale") as? Double ?? 1
         hasFan = sampler.smc.hasFan
-        var groups = [gid_t](repeating: 0, count: 256)
-        let n = getgroups(256, &groups)
-        canReadFrames = n > 0 && groups.prefix(Int(n)).contains(80)
+        hasFrames = sampler.screen.works
         // A game that was left open with its counter keeps it.
         if let g = d.string(forKey: "panelGame") { begin(g) }
     }
@@ -312,18 +330,12 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
 
     func available(_ m: Metric) -> Bool {
         if m == .fan { return hasFan }
-        return canReadFrames || !Metric.performance.contains(m)
+        return hasFrames || !Metric.performance.contains(m)
     }
     var visible: [Metric] { Metric.allCases.filter { shown.contains($0) && available($0) } }
 
-    var wantsFrames: Bool { visible.contains { Metric.performance.contains($0) } }
-    /// Settings for the game's process; GB_HUD is applied by the hook tools/hud.sh adds.
-    /// Frames are only logged reliably if macOS's counter starts visible, so with FPS
-    /// it is on until Shift+F9 is pressed in the game; without FPS it never shows.
-    var environment: [String: String] {
-        if visible.isEmpty || !canReadFrames { return [:] }
-        return wantsFrames ? ["GB_HUD": "1", "MTL_HUD_LOG_ENABLED": "1"] : ["GB_HUD": "0"]
-    }
+    /// For the game's process; the hook tools/hud.sh adds turns macOS's own counter off.
+    var environment: [String: String] { visible.isEmpty ? [:] : ["GB_HUD": "0"] }
 
     // MARK: Session
 
@@ -335,21 +347,16 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
         // Without this macOS slows the app down while the game is in front.
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                          reason: "On-screen counter")
-        if canReadFrames { startLog() }
         updateTimer()
     }
 
     func end() {
-        logProcess?.terminate(); logProcess = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
-        activity = nil; frames = nil; lastMark = nil; seenRunning = false; game = nil
+        activity = nil; seenRunning = false; game = nil
         UserDefaults.standard.removeObject(forKey: "panelGame")
         panel?.orderOut(nil)
         updateTimer()
     }
-
-    /// The app is quitting: stop reading, but remember the game if it is still open.
-    func shutdown() { logProcess?.terminate(); logProcess = nil }
 
     /// The settings sheet shows live values too.
     func watch(_ on: Bool) { viewers += on ? 1 : -1; updateTimer() }
@@ -362,36 +369,6 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
             self.timer = timer
             tick()
         } else if !needed { timer?.invalidate(); timer = nil }
-    }
-
-    private func startLog() {
-        let p = command("/usr/bin/log", ["stream", "--style", "compact",
-                                         "--predicate", "composedMessage BEGINSWITH \"metal-HUD: \""])
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        logPending = Data()
-        pipe.fileHandleForReading.readabilityHandler = { h in
-            let data = h.availableData
-            if data.isEmpty { h.readabilityHandler = nil; return }
-            DispatchQueue.main.async { MainActor.assumeIsolated { Monitor.shared.receive(data) } }
-        }
-        do { try p.run(); logProcess = p } catch { logProcess = nil }
-    }
-
-    private func receive(_ data: Data) {
-        logPending.append(data)
-        guard let end = logPending.lastIndex(of: 0x0A) else { return }
-        let text = String(decoding: logPending[logPending.startIndex...end], as: UTF8.self)
-        logPending = Data(logPending[logPending.index(after: end)...])
-        for line in text.split(separator: "\n") {
-            guard let mark = parseFrames(line) else { continue }
-            if let last = lastMark, last.pid == mark.pid {
-                guard mark.time - last.time > 0.3 || mark.frame < last.frame else { continue }
-                if let fps = framesPerSecond(last, mark) { frames = (fps, Date()) }
-            }
-            lastMark = mark
-        }
     }
 
     private func tick() {
@@ -408,11 +385,7 @@ func framesPerSecond(_ a: FrameMark, _ b: FrameMark) -> Double? {
 
     private func update(_ system: [Metric: Double]) {
         sampling = false
-        var v = system
-        if let f = frames, Date().timeIntervalSince(f.at) < 3 {
-            v[.fps] = f.fps; v[.frameTime] = 1000 / f.fps
-        }
-        values = v
+        values = system
         refreshPanel()
     }
 
@@ -522,12 +495,6 @@ struct CounterSheet: View {
                         Text(t("Pequeño", "Small")).tag(0.85)
                         Text(t("Normal", "Normal")).tag(1.0)
                         Text(t("Grande", "Large")).tag(1.4)
-                    }
-                } footer: {
-                    if monitor.wantsFrames {
-                        Text(t("Con FPS, el contador de macOS también sale arriba a la derecha. Pulsa Mayús+F9 en el juego para ocultarlo.",
-                               "With FPS, macOS's own counter also shows at the top right. Press Shift+F9 in the game to hide it."))
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }

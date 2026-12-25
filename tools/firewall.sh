@@ -139,8 +139,8 @@ offline)
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/gw.XXXXXX")"
   trap 'rm -rf "$WORK"' EXIT
   pf_rules >"$WORK/rules"
-  # sudo starts with a clean environment; keep the FPS counter's settings only.
-  HUD_ENV="$(env | grep -E '^(GB_HUD=[01]|MTL_HUD_LOG_ENABLED=1)$' | tr '\n' ' ' || true)"
+  # sudo starts with a clean environment; keep the FPS counter's setting only.
+  HUD_ENV="$(env | grep -E '^GB_HUD=0$' | tr '\n' ' ' || true)"
   {
     echo "set -e"
     echo "RULES='$WORK/rules'"
