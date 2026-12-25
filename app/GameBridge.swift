@@ -194,11 +194,20 @@ struct Game: Identifiable, Equatable {
         let out = await capture(command("/bin/ps", ["-axo", "command="])).output
         let now = Set(games.filter { out.contains($0.url.path + "/Contents/SharedSupport/wine/") }.map(\.id))
         if now != running { running = now }
+        Monitor.shared.gameRunning = !now.isEmpty
     }
 
     func setOffline(_ id: String, _ on: Bool) {
         if on { offline.insert(id) } else { offline.remove(id) }
         UserDefaults.standard.set(offline.sorted(), forKey: "offlineGames")
+    }
+}
+
+func graphicsHint(_ renderer: String) -> String {
+    switch renderer {
+    case "d3dmetal": return t("Para DirectX 12 y juegos Unreal.", "For DirectX 12 and Unreal games.")
+    case "dxvk": return t("Para juegos viejos (DirectX 8, 9 y 10).", "For older games (DirectX 8, 9 and 10).")
+    default: return t("Recomendado para DirectX 11.", "Recommended for DirectX 11.")
     }
 }
 
@@ -239,6 +248,7 @@ struct ContentView: View {
             }
         }
         .navigationTitle("GameBridge")
+        .toolbarBackground(Theme.background, for: .windowToolbar)
         .frame(minWidth: 740, minHeight: 500)
         .onAppear { library.reload(); selectFirstIfNeeded() }
         .onChange(of: library.games) { selectFirstIfNeeded() }
@@ -266,9 +276,13 @@ struct ContentView: View {
                         GameIcon(image: library.icons[game.id], size: 32)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(game.id).lineLimit(1)
-                            Text(library.running.contains(game.id) ? t("En ejecución", "Running")
-                                                                   : library.sizes[game.id] ?? " ")
-                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 5) {
+                                if library.running.contains(game.id) {
+                                    Circle().fill(Theme.good).frame(width: 6, height: 6)
+                                    Text(t("En ejecución", "Running"))
+                                } else { Text(library.sizes[game.id] ?? " ") }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 3)
@@ -335,13 +349,7 @@ struct GamePage: View {
     var isRunning: Bool { library.running.contains(game.id) }
     var isOffline: Bool { library.offline.contains(game.id) }
 
-    var rendererHint: String {
-        switch renderer {
-        case "d3dmetal": return t("Para DirectX 12 y juegos Unreal.", "For DirectX 12 and Unreal games.")
-        case "dxvk": return t("Para juegos viejos (DirectX 8, 9 y 10).", "For older games (DirectX 8, 9 and 10).")
-        default: return t("Recomendado para DirectX 11.", "Recommended for DirectX 11.")
-        }
-    }
+    var rendererHint: String { graphicsHint(renderer) }
 
     var counterHint: String {
         monitor.visible.isEmpty
@@ -350,28 +358,29 @@ struct GamePage: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Form {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                MacStatus(monitor: monitor)
                 playSection
                 toolsSection
                 networkSection
-                Section {
-                    LabeledContent {
-                        Button(role: .destructive) { confirmUninstall = true } label: {
-                            Text(t("Desinstalar…", "Uninstall…")).foregroundStyle(.red)
-                        }
-                    } label: {
-                        Text(t("Desinstalar", "Uninstall"))
-                        Text(t("La app y los datos del juego van a la Papelera.", "The app and the game's data go to the Trash."))
+                Card {
+                    Row(title: t("Desinstalar", "Uninstall"),
+                        detail: t("La app y los datos del juego van a la Papelera.", "The app and the game's data go to the Trash.")) {
+                        Button(t("Desinstalar…", "Uninstall…"), role: .destructive) { confirmUninstall = true }
                     }
                 }
             }
-            .formStyle(.grouped)
+            .buttonStyle(WellButtonStyle())
             .toggleStyle(.switch)
+            .padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 24)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
         }
+        .background(Theme.background)
         .sheet(item: $info) { InfoSheet(message: $0) { info = nil } }
-        .sheet(isPresented: $choosingMetrics) { CounterSheet(monitor: monitor) { choosingMetrics = false } }
+        .sheet(isPresented: $choosingMetrics) { CounterSheet(monitor: monitor, icon: library.icons[game.id]) { choosingMetrics = false } }
         .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") {}
         } message: { Text(failure?.text ?? "") }
@@ -391,18 +400,15 @@ struct GamePage: View {
 
     var header: some View {
         HStack(spacing: 16) {
-            GameIcon(image: library.icons[game.id], size: 80)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(game.id).font(.title.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.7)
+            GameIcon(image: library.icons[game.id], size: 72)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(game.id).font(.system(size: 24, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.7)
                 HStack(spacing: 6) {
-                    if isRunning {
-                        Circle().fill(.green).frame(width: 8, height: 8)
-                        Text(t("En ejecución", "Running"))
-                    } else {
-                        Text(library.sizes[game.id] ?? " ")
-                    }
+                    Circle().fill(isRunning ? AnyShapeStyle(Theme.good) : AnyShapeStyle(.tertiary)).frame(width: 7, height: 7)
+                    Text(([isRunning ? t("En ejecución", "Running") : t("Listo para jugar", "Ready to play"),
+                           rendererName, library.sizes[game.id]] as [String?]).compactMap { $0 }.joined(separator: " · "))
                 }
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
             Button { play() } label: {
@@ -415,89 +421,79 @@ struct GamePage: View {
             .fixedSize()
             .disabled(launching)
         }
-        .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 4)
     }
 
+    var rendererName: String { ["d3dmetal": "D3DMetal", "dxvk": "DXVK"][renderer] ?? "DXMT" }
+
     var playSection: some View {
-        Section {
-            LabeledContent {
-                Picker(t("Gráficos", "Graphics"), selection: Binding(get: { renderer }, set: setRenderer)) {
-                    Text("DXMT").tag("dxmt")
-                    Text("D3DMetal").tag("d3dmetal")
-                    Text("DXVK").tag("dxvk")
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-            } label: {
-                Text(t("Gráficos", "Graphics"))
-                Text(rendererHint)
+        Card(title: t("Al jugar", "When playing"),
+             footer: isRunning ? t("Los cambios se aplican la próxima vez que abras el juego.",
+                                   "Changes apply the next time you open the game.") : nil) {
+            Row(title: t("Gráficos", "Graphics"), detail: rendererHint) {
+                Segmented(title: t("Gráficos", "Graphics"),
+                          choices: [Choice(value: "dxmt", label: "DXMT"), Choice(value: "d3dmetal", label: "D3DMetal"),
+                                    Choice(value: "dxvk", label: "DXVK")],
+                          selection: Binding(get: { renderer }, set: setRenderer))
             }
-            LabeledContent {
+            RowDivider()
+            Row(title: t("Contador de FPS", "FPS counter"),
+                detail: hud ? counterHint : t("FPS, temperaturas y ventilador sobre el juego.",
+                                              "FPS, temperatures and fan over the game.")) {
                 if hud { Button(t("Elegir datos…", "Choose data…")) { choosingMetrics = true } }
                 Toggle(t("Contador de FPS", "FPS counter"), isOn: Binding(get: { hud }, set: setHud)).labelsHidden()
-            } label: {
-                Text(t("Contador de FPS", "FPS counter"))
-                Text(hud ? counterHint : t("FPS, temperaturas y ventilador sobre el juego.",
-                                           "FPS, temperatures and fan over the game."))
             }
-            LabeledContent {
-                Picker("Internet", selection: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) })) {
-                    Text(t("Permitido", "Allowed")).tag(false)
-                    Text(t("Bloqueado", "Blocked")).tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-            } label: {
-                Text("Internet")
-                Text(isOffline
-                     ? t("Solo al abrirlo desde aquí. macOS pedirá tu contraseña.",
-                         "Only when opened from here. macOS will ask for your password.")
-                     : t("El juego tiene acceso normal a internet.", "The game has normal internet access."))
-            }
-        } footer: {
-            if isRunning {
-                Text(t("Los cambios se aplican la próxima vez que abras el juego.",
-                       "Changes apply the next time you open the game."))
-                    .font(.footnote).foregroundStyle(.secondary)
+            RowDivider()
+            Row(title: "Internet",
+                detail: isOffline
+                    ? t("Solo al abrirlo desde aquí. macOS pedirá tu contraseña.",
+                        "Only when opened from here. macOS will ask for your password.")
+                    : t("El juego tiene acceso normal a internet.", "The game has normal internet access.")) {
+                Segmented(title: "Internet",
+                          choices: [Choice(value: false, label: t("Permitido", "Allowed"), symbol: "globe"),
+                                    Choice(value: true, label: t("Bloqueado", "Blocked"), symbol: "lock.fill")],
+                          selection: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) }))
             }
         }
     }
 
     var toolsSection: some View {
-        Section {
-            LabeledContent(t("Ícono", "Icon")) {
+        Card(title: t("Herramientas", "Tools")) {
+            Row(title: t("Ícono", "Icon")) {
                 Button(t("Usar el del juego", "Use the game's")) { quiet("tools/icon.sh", ["from-exe"]) }
                 Button(t("Elegir imagen…", "Choose image…")) { pickIcon() }
             }
-            LabeledContent(t("Registro del juego", "Game log")) {
-                Button(t("Ver", "View")) { show(t("Registro del juego", "Game log"), "tools/game-log.sh", ["show"]) }
+            RowDivider()
+            Row(title: t("Diagnóstico", "Diagnostics")) {
+                Button(t("Registro del juego", "Game log")) {
+                    show(t("Registro del juego", "Game log"), "tools/game-log.sh", ["show"])
+                }
+                Button(t("Detalles técnicos", "Technical details")) {
+                    show(t("Detalles técnicos", "Technical details"), "tools/status.sh", [])
+                }
             }
-            LabeledContent(t("Detalles técnicos", "Technical details")) {
-                Button(t("Ver", "View")) { show(t("Detalles técnicos", "Technical details"), "tools/status.sh", []) }
-            }
-            LabeledContent {
+            RowDivider()
+            Row(title: t("Runtime de Visual C++", "Visual C++ runtime"),
+                detail: t("Pruébalo si el juego no abre.", "Try it if the game won't open.")) {
                 Button(t("Instalar", "Install")) {
                     runTask(t("Instalando el runtime de Visual C++", "Installing the Visual C++ runtime"),
                             "tools/vcredist.sh", ["--name", game.id], nil)
                 }
-            } label: {
-                Text(t("Runtime de Visual C++", "Visual C++ runtime"))
-                Text(t("Pruébalo si el juego no abre.", "Try it if the game won't open."))
             }
         }
     }
 
     var networkSection: some View {
-        Section {
-            LabeledContent {
+        Card(title: t("Red", "Network")) {
+            Row(title: t("Aviso de conexiones entrantes", "Incoming connections prompt"),
+                detail: t("Permítelas para que macOS deje de preguntar.", "Allow them so macOS stops asking.")) {
                 Button(t("Permitir", "Allow")) {
                     runTask(t("Permitiendo las conexiones entrantes", "Allowing incoming connections"),
                             "tools/firewall.sh", ["allow", "--name", game.id], nil)
                 }
-            } label: {
-                Text(t("Aviso de conexiones entrantes", "Incoming connections prompt"))
-                Text(t("Permítelas para que macOS deje de preguntar.",
-                       "Allow them so macOS stops asking."))
             }
-            LabeledContent {
+            RowDivider()
+            Row(title: t("Bloqueo de internet", "Internet block"),
+                detail: t("Compartido por todos los juegos.", "Shared by all games.")) {
                 Button(t("Probar", "Test")) {
                     runTask(t("Probando el bloqueo de internet", "Testing the internet block"),
                             "tools/firewall.sh", ["test"], nil)
@@ -506,9 +502,6 @@ struct GamePage: View {
                     runTask(t("Quitando las reglas de bloqueo", "Removing the block rules"),
                             "tools/firewall.sh", ["online"], nil)
                 }
-            } label: {
-                Text(t("Bloqueo de internet", "Internet block"))
-                Text(t("Compartido por todos los juegos.", "Shared by all games."))
             }
         }
     }
@@ -621,6 +614,7 @@ struct AddGameSheet: View {
             .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
     }
 
+    var rendererHint: String { graphicsHint(renderer) }
     var isFolder: Bool { source?.hasDirectoryPath ?? false }
 
     var body: some View {
@@ -628,23 +622,31 @@ struct AddGameSheet: View {
             Text(t("Añadir juego", "Add game"))
                 .font(.title2.weight(.semibold)).padding([.horizontal, .top], 20)
             dropArea.padding(.horizontal, 20).padding(.top, 14)
-            Form {
-                TextField(t("Nombre", "Name"), text: $name, prompt: Text(t("Mi juego", "My game")))
-                Picker(t("Gráficos", "Graphics"), selection: $renderer) {
-                    Text(t("DXMT (recomendado)", "DXMT (recommended)")).tag("dxmt")
-                    Text(t("D3DMetal (DirectX 12, Unreal)", "D3DMetal (DirectX 12, Unreal)")).tag("d3dmetal")
-                    Text(t("DXVK (juegos viejos)", "DXVK (older games)")).tag("dxvk")
+            Card {
+                Row(title: t("Nombre", "Name")) {
+                    TextField(t("Nombre", "Name"), text: $name, prompt: Text(t("Mi juego", "My game")))
+                        .textFieldStyle(.roundedBorder).labelsHidden().frame(width: 240)
                 }
-                Toggle(t("Contador de FPS", "FPS counter"), isOn: $hud)
-                Toggle(isOn: $isolate) {
-                    Text(t("Aislar de mis archivos", "Isolate from my files"))
-                    Text(t("El juego solo verá su propio disco C:.", "The game only sees its own C: drive."))
+                RowDivider()
+                Row(title: t("Gráficos", "Graphics"), detail: rendererHint) {
+                    Segmented(title: t("Gráficos", "Graphics"),
+                              choices: [Choice(value: "dxmt", label: "DXMT"), Choice(value: "d3dmetal", label: "D3DMetal"),
+                                        Choice(value: "dxvk", label: "DXVK")],
+                              selection: $renderer)
+                }
+                RowDivider()
+                Row(title: t("Contador de FPS", "FPS counter")) {
+                    Toggle(t("Contador de FPS", "FPS counter"), isOn: $hud).labelsHidden()
+                }
+                RowDivider()
+                Row(title: t("Aislar de mis archivos", "Isolate from my files"),
+                    detail: t("El juego solo verá su propio disco C:.", "The game only sees its own C: drive.")) {
+                    Toggle(t("Aislar de mis archivos", "Isolate from my files"), isOn: $isolate).labelsHidden()
                 }
             }
-            .formStyle(.grouped).toggleStyle(.switch)
-            .scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
+            .toggleStyle(.switch).padding(20)
             HStack {
-                Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(problem).font(.callout).foregroundStyle(Theme.critical).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button(t("Cancelar", "Cancel"), role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction)
                 Button(t("Instalar", "Install")) { submit() }
@@ -652,7 +654,8 @@ struct AddGameSheet: View {
             }
             .padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 500)
+        .frame(width: 540)
+        .background(Theme.background)
         .onChange(of: name) { problem = "" }
     }
 
@@ -755,7 +758,7 @@ struct TaskSheet: View {
             if let code = runner.exitCode {
                 Label(code == 0 ? t("Listo", "Done") : t("No se completó", "It did not finish"),
                       systemImage: code == 0 ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .foregroundStyle(code == 0 ? .green : .red)
+                    .foregroundStyle(code == 0 ? Theme.good : Theme.critical)
                 if let summary { Text(summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             } else if runner.stepTotal > 0 {
                 ProgressView(value: Double(runner.step - 1), total: Double(runner.stepTotal)) {
@@ -792,6 +795,7 @@ struct TaskSheet: View {
         }
         .padding(20)
         .frame(width: 560)
+        .background(Theme.background)
         .interactiveDismissDisabled(runner.running)
         .onChange(of: runner.exitCode) { if let c = runner.exitCode, c != 0 { details = true } }
     }
@@ -831,6 +835,7 @@ struct InfoSheet: View {
         }
         .padding(20)
         .frame(width: 620, height: 420)
+        .background(Theme.background)
     }
 }
 
@@ -848,6 +853,6 @@ struct GameBridgeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
         Window("GameBridge", id: "main") { ContentView() }
-            .defaultSize(width: 840, height: 770)
+            .defaultSize(width: 880, height: 820)
     }
 }

@@ -31,10 +31,12 @@ el idioma del Mac:
 - **Biblioteca** a la izquierda, con tus juegos, su tamaño y si están abiertos.
 - **Ficha del juego** a la derecha: **Jugar**, gráficos (DXMT / D3DMetal / DXVK),
   contador de FPS, ícono, registro, runtime de VC++ y desinstalar a la Papelera.
+- **Tu Mac ahora**: carga de CPU y GPU, memoria, ventilador y la temperatura de la
+  última hora. Verde, naranja y rojo indican solo cuánto se calienta o se llena.
 - **Contador sobre el juego**, con los datos que elijas: FPS, tiempo por
   fotograma, uso de CPU y GPU, memoria, temperaturas, ventilador y consumo. Sale
   al abrir el juego desde GameBridge, que debe seguir abierto, y va en la posición
-  y tamaño que prefieras. Sustituye al contador de macOS (Metal HUD), que solo
+  y tamaño que prefieras; **Elegir datos…** muestra una vista previa. Sustituye al contador de macOS (Metal HUD), que solo
   aparece si abres el juego desde Finder o el Dock. Los FPS son los fotogramas que
   llegan a la pantalla, así que no pasan de los Hz del monitor.
 - **Internet permitido o bloqueado**: se elige por juego y la app lo recuerda. El
@@ -152,7 +154,9 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
 Basado en el trabajo de [Sikarugir](https://github.com/Sikarugir-App) (Gcenx y
 colaboradores), [CodeWeavers](https://www.codeweavers.com/) y el proyecto
 [Wine](https://www.winehq.org/), [DXMT](https://github.com/3Shain/dxmt) de
-3Shain, D3DMetal de Apple (Game Porting Toolkit) y MoltenVK de Khronos Group.
+3Shain, D3DMetal de Apple (Game Porting Toolkit) y MoltenVK de Khronos Group. El
+aspecto de la app se inspira en [FanBar](https://github.com/helson-lin/FanBar),
+sin usar su código.
 Scripts bajo licencia MIT ([LICENSE](LICENSE)); los componentes de terceros se
 descargan de sus autores al instalar. Escrito con ayuda de
 [Claude Code](https://claude.com/claude-code).

@@ -15,8 +15,6 @@ enum Metric: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     static let performance: [Metric] = [.fps, .frameTime]
-    static let load: [Metric] = [.cpuUse, .gpuUse, .memory]
-    static let sensors: [Metric] = [.cpuTemp, .gpuTemp, .fan, .power]
     static let standard: Set<Metric> = [.fps, .cpuTemp, .gpuTemp, .fan]
 
     var name: String {
@@ -146,6 +144,11 @@ final class SMC {
     /// With two fans, the fastest one.
     var fan: Double? { fanKeys.compactMap(number).max() }
     var power: Double? { number(Self.code("PSTR")) }
+    /// Slowest and fastest speed the hardware allows.
+    var fanRange: ClosedRange<Double>? {
+        guard hasFan, let low = number(Self.code("F0Mn")), let high = number(Self.code("F0Mx")), high > low else { return nil }
+        return low...high
+    }
 
     /// Cores that are switched off report nonsense, so only plausible values count.
     private func average(_ keys: [UInt32]) -> Double? {
@@ -204,6 +207,23 @@ final class SystemSampler: @unchecked Sendable {
         r[.fan] = smc.fan
         r[.power] = smc.power
         return r
+    }
+
+    /// GB in use by apps and the system, as Activity Monitor counts them.
+    func memoryUsed() -> Double? {
+        var info = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(host, HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard ok == KERN_SUCCESS else { return nil }
+        let pages = Double(info.internal_page_count) - Double(info.purgeable_count)
+            + Double(info.wire_count) + Double(info.compressor_page_count)
+        return pages * Double(getpagesize()) / 1_073_741_824
     }
 
     private func cpuUse() -> Double? {
@@ -285,6 +305,14 @@ final class ScreenFrames {
 
 // MARK: - Monitor
 
+struct HeatPoint: Identifiable {
+    let at: Date
+    let cpu, gpu: Double
+    /// Changes after a pause, so the chart does not join both sides of it.
+    let run: Int
+    var id: Date { at }
+}
+
 @MainActor final class Monitor: ObservableObject {
     static let shared = Monitor()
 
@@ -292,16 +320,22 @@ final class ScreenFrames {
     @Published var spot: Spot { didSet { save() } }
     @Published var scale: Double { didSet { save() } }
     @Published private(set) var values: [Metric: Double] = [:]
+    @Published private(set) var memoryUsed: Double?
+    /// The last hour, one point every five seconds.
+    private(set) var history: [HeatPoint] = []
     /// Game opened from here with the counter on, until it closes.
     @Published private(set) var game: String?
 
     let hasFan: Bool
     let hasFrames: Bool
+    let fanRange: ClosedRange<Double>?
 
     private let sampler = SystemSampler()
     private let queue = DispatchQueue(label: "gamebridge.sensors", qos: .utility)
     private var timer: Timer?
     private var viewers = 0
+    /// Any game of the library, opened from here or not.
+    var gameRunning = false
     private var sampling = false
     private var ticks = 0
     private var started = Date.distantPast
@@ -315,6 +349,7 @@ final class ScreenFrames {
         spot = d.string(forKey: "panelSpot").flatMap(Spot.init) ?? .topRight
         scale = d.object(forKey: "panelScale") as? Double ?? 1
         hasFan = sampler.smc.hasFan
+        fanRange = sampler.smc.fanRange
         hasFrames = sampler.screen.works
         // A game that was left open with its counter keeps it.
         if let g = d.string(forKey: "panelGame") { begin(g) }
@@ -358,7 +393,7 @@ final class ScreenFrames {
         updateTimer()
     }
 
-    /// The settings sheet shows live values too.
+    /// The app's window shows live values too.
     func watch(_ on: Bool) { viewers += on ? 1 : -1; updateTimer() }
 
     private func updateTimer() {
@@ -374,19 +409,32 @@ final class ScreenFrames {
     private func tick() {
         ticks += 1
         if game != nil, ticks % 3 == 0 { Task { await checkRunning() } }
-        guard !sampling else { return }
+        // Behind a game without the counter, only the temperature history is needed.
+        let quiet = game == nil && !NSApp.occlusionState.contains(.visible)
+        guard !sampling, !quiet || (gameRunning && ticks % 5 == 0) else { return }
         sampling = true
         let pid = Self.gameInFront()
         queue.async { [sampler] in
-            let system = sampler.sample(pid: pid)
-            DispatchQueue.main.async { MainActor.assumeIsolated { Monitor.shared.update(system) } }
+            let system = sampler.sample(pid: pid), memory = sampler.memoryUsed()
+            DispatchQueue.main.async { MainActor.assumeIsolated { Monitor.shared.update(system, memory) } }
         }
     }
 
-    private func update(_ system: [Metric: Double]) {
+    private func update(_ system: [Metric: Double], _ memory: Double?) {
         sampling = false
+        remember(system)
+        memoryUsed = memory
         values = system
         refreshPanel()
+    }
+
+    private func remember(_ v: [Metric: Double]) {
+        guard let cpu = v[.cpuTemp], let gpu = v[.gpuTemp] else { return }
+        let now = Date(), last = history.last
+        let pause = last.map { now.timeIntervalSince($0.at) } ?? .infinity
+        guard pause > 4.5 else { return }
+        history.append(HeatPoint(at: now, cpu: cpu, gpu: gpu, run: (last?.run ?? 0) + (pause > 15 ? 1 : 0)))
+        history.removeAll { now.timeIntervalSince($0.at) > 3600 }
     }
 
     private func checkRunning() async {
@@ -446,23 +494,31 @@ final class ScreenFrames {
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = false
-        p.contentView = NSHostingView(rootView: PanelView(monitor: self))
+        p.contentView = NSHostingView(rootView: LivePanel(monitor: self))
         return p
     }
 }
 
 // MARK: - Views
 
-struct PanelView: View {
+struct LivePanel: View {
     @ObservedObject var monitor: Monitor
+    var body: some View { CounterPanel(metrics: monitor.visible, values: monitor.values, scale: monitor.scale) }
+}
+
+/// The counter itself: the same view goes over the game and in the preview.
+struct CounterPanel: View {
+    let metrics: [Metric]
+    let values: [Metric: Double]
+    let scale: Double
 
     var body: some View {
-        let s = monitor.scale
+        let s = scale
         Grid(alignment: .leading, horizontalSpacing: 14 * s, verticalSpacing: 3 * s) {
-            ForEach(monitor.visible) { m in
+            ForEach(metrics) { m in
                 GridRow {
-                    Text(m.tag).foregroundStyle(.white.opacity(0.7))
-                    Text(m.text(monitor.values[m])).monospacedDigit().foregroundStyle(.white)
+                    Text(m.tag).foregroundStyle(.white.opacity(0.65))
+                    Text(m.text(values[m])).monospacedDigit().foregroundStyle(color(m))
                         .fontWeight(.semibold)
                         .frame(minWidth: 66 * s, alignment: .trailing)
                         .gridColumnAlignment(.trailing)
@@ -470,66 +526,189 @@ struct PanelView: View {
             }
         }
         .font(.system(size: 13 * s, weight: .medium))
-        .padding(.horizontal, 12 * s).padding(.vertical, 8 * s)
-        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8 * s))
+        .padding(.horizontal, 12 * s).padding(.vertical, 9 * s)
+        .background(Color(white: 0.05).opacity(0.72), in: RoundedRectangle(cornerRadius: 10 * s, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).strokeBorder(.white.opacity(0.1), lineWidth: 1))
         .fixedSize()
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func color(_ m: Metric) -> Color {
+        guard m == .cpuTemp || m == .gpuTemp else { return .white }
+        let level = Level.temperature(values[m])
+        return level == .good ? .white : level.color
     }
 }
 
-/// Chooses what the counter shows, with each item's current value beside it.
+/// A stand-in for the game's screen with the real counter on it. Clicking a corner or
+/// an edge moves the counter there.
+struct CounterPreview: View {
+    @ObservedObject var monitor: Monitor
+    /// The game's icon out of focus, so the backdrop has the game's own colors.
+    let art: CGImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func blurred(_ icon: NSImage?) -> CGImage? {
+        var box = CGRect(x: 0, y: 0, width: 256, height: 256)
+        guard let icon = icon?.cgImage(forProposedRect: &box, context: nil, hints: nil) else { return nil }
+        let image = CIImage(cgImage: icon)
+        let blur = image.clampedToExtent().applyingGaussianBlur(sigma: image.extent.width / 9)
+        return CIContext().createCGImage(blur, from: image.extent)
+    }
+
+    /// What only exists while a game is running gets an example value.
+    static let examples: [Metric: Double] = [.fps: 90, .frameTime: 11.1, .memory: 3.2]
+
+    var body: some View {
+        GeometryReader { g in
+            let values = monitor.values.merging(Self.examples) { live, _ in live }
+            ZStack {
+                backdrop(g.size)
+                ForEach(Spot.allCases) { spot in
+                    Button { monitor.spot = spot } label: {
+                        Circle().fill(.white.opacity(0.55)).frame(width: 7, height: 7)
+                            .frame(width: 44, height: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help(spot.name).accessibilityHidden(true)
+                    .opacity(spot == monitor.spot ? 0 : 1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: spot.alignment)
+                }
+                if monitor.visible.isEmpty {
+                    Text(t("Elige al menos un dato para ver el contador", "Choose at least one item to see the counter"))
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                } else {
+                    CounterPanel(metrics: monitor.visible, values: values, scale: monitor.scale * 0.8)
+                        .allowsHitTesting(false)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: monitor.spot.alignment)
+                }
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 1), value: monitor.spot)
+            .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 1), value: monitor.scale)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t("Vista previa del contador: ", "Counter preview: ") + monitor.spot.name)
+    }
+
+    private func backdrop(_ size: CGSize) -> some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.16, green: 0.22, blue: 0.36), Color(red: 0.26, green: 0.16, blue: 0.33)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            if let art {
+                Image(decorative: art, scale: 1).resizable().interpolation(.high)
+                    .frame(width: size.width, height: size.height)
+            }
+            Color.black.opacity(0.32)
+        }
+        .frame(width: size.width, height: size.height).clipped()
+    }
+}
+
+extension Spot {
+    var alignment: Alignment {
+        switch self {
+        case .topLeft: return .topLeading
+        case .top: return .top
+        case .topRight: return .topTrailing
+        case .left: return .leading
+        case .right: return .trailing
+        case .bottomLeft: return .bottomLeading
+        case .bottom: return .bottom
+        case .bottomRight: return .bottomTrailing
+        }
+    }
+}
+
+/// One item that can be shown, with its value right now.
+struct MetricTileStyle: ToggleStyle {
+    let value: String
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn, shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return Button { configuration.isOn.toggle() } label: {
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    configuration.label.font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(value).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(on ? .primary : .secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14)).foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(on ? AnyShapeStyle(.tint.opacity(0.12)) : AnyShapeStyle(Theme.card), in: shape)
+            .overlay(shape.strokeBorder(on ? AnyShapeStyle(.tint.opacity(0.55)) : AnyShapeStyle(Theme.border), lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Chooses what the counter shows, where and how big, with a live preview.
 struct CounterSheet: View {
     @ObservedObject var monitor: Monitor
     let close: () -> Void
+    @State private var art: CGImage?
+
+    init(monitor: Monitor, icon: NSImage?, close: @escaping () -> Void) {
+        self.monitor = monitor
+        self.close = close
+        _art = State(initialValue: CounterPreview.blurred(icon))
+    }
+
+    private var screenShape: Double {
+        let s = NSScreen.main?.frame.size ?? CGSize(width: 16, height: 10)
+        return min(2.4, max(1.9, s.width / s.height))
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                section(t("Rendimiento", "Performance"), Metric.performance)
-                section(t("Carga", "Load"), Metric.load)
-                section(t("Sensores del Mac", "Mac sensors"), Metric.sensors)
-                Section {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(t("Contador sobre el juego", "On-screen counter")).font(.system(size: 17, weight: .semibold))
+            VStack(alignment: .leading, spacing: 7) {
+                CounterPreview(monitor: monitor, art: art).aspectRatio(screenShape, contentMode: .fit)
+                Text(t("Haz clic en un punto para moverlo. Está ampliado: en la pantalla completa ocupa menos.",
+                       "Click a dot to move it. Enlarged: on the full screen it takes up less space."))
+                    .font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 4)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle(t("Datos", "Data"))
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(Metric.allCases.filter(monitor.available)) { m in
+                        Toggle(m.name, isOn: Binding(get: { monitor.shown.contains(m) },
+                                                     set: { if $0 { monitor.shown.insert(m) } else { monitor.shown.remove(m) } }))
+                            .toggleStyle(MetricTileStyle(value: monitor.values[m].map(m.text)
+                                ?? (CounterPreview.examples[m] == nil ? "—" : t("En juego", "In game"))))
+                    }
+                }
+            }
+            Card {
+                Row(title: t("Posición", "Position")) {
                     Picker(t("Posición", "Position"), selection: $monitor.spot) {
                         ForEach(Spot.allCases) { Text($0.name).tag($0) }
                     }
-                    Picker(t("Tamaño", "Size"), selection: $monitor.scale) {
-                        Text(t("Pequeño", "Small")).tag(0.85)
-                        Text(t("Normal", "Normal")).tag(1.0)
-                        Text(t("Grande", "Large")).tag(1.4)
-                    }
+                    .labelsHidden().fixedSize()
+                }
+                RowDivider()
+                Row(title: t("Tamaño", "Size")) {
+                    Segmented(title: t("Tamaño", "Size"),
+                              choices: [Choice(value: 0.85, label: t("Pequeño", "Small")), Choice(value: 1.0, label: "Normal"),
+                                        Choice(value: 1.4, label: t("Grande", "Large"))],
+                              selection: $monitor.scale)
                 }
             }
-            .formStyle(.grouped)
-            .toggleStyle(.switch)
             HStack {
-                Text(t("Se aplica a todos los juegos.", "Applies to all games."))
-                    .font(.footnote).foregroundStyle(.secondary)
+                Text(t("Se aplica a todos los juegos, también al que esté abierto.", "Applies to all games, including one that is open."))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
-                Button(t("Listo", "Done"), action: close).keyboardShortcut(.defaultAction)
+                Button(t("Listo", "Done"), action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
-            .padding(.horizontal, 20).padding(.vertical, 14)
         }
-        .frame(width: 440, height: 710)
+        .padding(20)
+        .frame(width: 600)
+        .background(Theme.background)
         .onAppear { monitor.watch(true) }
         .onDisappear { monitor.watch(false) }
-    }
-
-    @ViewBuilder func section(_ title: String, _ metrics: [Metric]) -> some View {
-        let items = metrics.filter(monitor.available)
-        if !items.isEmpty {
-            Section(title) {
-                ForEach(items) { m in
-                    Toggle(isOn: Binding(get: { monitor.shown.contains(m) },
-                                         set: { if $0 { monitor.shown.insert(m) } else { monitor.shown.remove(m) } })) {
-                        HStack {
-                            Text(m.name)
-                            Spacer()
-                            if let v = monitor.values[m] {
-                                Text(m.text(v)).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
