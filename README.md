@@ -87,6 +87,8 @@ tools/hud.sh      --name "Mi Juego" on           # contador de FPS
 tools/set-exe.sh  --name "Mi Juego"              # listar/cambiar el .exe que corre la app
 tools/icon.sh     --name "Mi Juego" from-exe     # ícono desde el .exe (o pásale una imagen)
 tools/firewall.sh --name "Mi Juego" allow        # regla permanente del firewall (sin más diálogos)
+tools/firewall.sh --name "Mi Juego" offline      # lanzar el juego SIN acceso a internet
+tools/firewall.sh online                         # quitar el bloqueo (o reinicia el Mac)
 tools/perf.sh     --name "Mi Juego"              # CPU/RAM del juego en vivo (--log guarda historial)
 tools/game-log.sh --name "Mi Juego" show         # logs del propio juego (list | show | follow)
 tools/vcredist.sh --name "Mi Juego"              # instalar el runtime VC++ oficial de Microsoft
@@ -108,6 +110,15 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
 - macOS pregunta si el juego puede "aceptar conexiones entrantes": es el
   multijugador (P2P). El instalador añade una regla permanente del firewall
   (pide tu contraseña una vez); si la saltaste, `tools/firewall.sh allow`.
+- **Jugar sin internet**: `tools/firewall.sh offline --name "Mi Juego"` lanza
+  el juego con el acceso a internet bloqueado (entrada y salida). macOS no
+  puede bloquear la salida por app, así que se usa el packet filter (PF): un
+  grupo dedicado (`_gamebridge_offline`), reglas que descartan su tráfico, y
+  el juego lanzado bajo ese grupo. Pide tu contraseña al lanzar. Nada es
+  permanente: las reglas duran hasta `tools/firewall.sh online` o un reinicio,
+  solo afectan a lo lanzado con `offline`, y abrir la app normal desde Finder
+  sigue teniendo internet. `tools/firewall.sh test` comprueba el bloqueo con
+  curl, sin lanzar ningún juego.
 - Si el juego no abre, mira el log que indica `tools/status.sh` y prueba
   `tools/vcredist.sh` (falta de VC++ runtime es la causa más común) o cambia
   de renderer.

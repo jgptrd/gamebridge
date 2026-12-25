@@ -275,6 +275,7 @@ Next:
      windowed or borderless in its own video settings.
 
 Switch graphics backend:  tools/renderer.sh --name "$APP_NAME" d3dmetal   (or dxmt, dxvk)
+Play with no internet:    tools/firewall.sh offline --name "$APP_NAME"
 Status and logs:          tools/status.sh --name "$APP_NAME"
 Change the game's exe:    tools/set-exe.sh --name "$APP_NAME" 'C:\\Games\\...\\game.exe'
 EOF
