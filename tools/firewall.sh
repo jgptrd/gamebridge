@@ -155,7 +155,18 @@ case "$ACTION" in
 
 status)
   if fw_on; then
-    echo "macOS firewall (incoming): on — tools/firewall.sh allow adds the permanent rule"
+    echo "macOS firewall (incoming): on"
+    if [ -n "${APP_NAME:-}" ]; then
+      set_app_paths
+      require_app
+      PRELOADER="$APP_CONTENTS/SharedSupport/wine/bin/wine-preloader"
+      case "$(incoming_state)" in
+        allowed) echo "Rule for this game:        allowed (tools/firewall.sh ask removes it)" ;;
+        session) echo "Rule for this game:        allowed for now, from macOS's prompt ('allow' makes it permanent)" ;;
+        blocked) echo "Rule for this game:        blocked ('allow' changes it)" ;;
+        *)       echo "Rule for this game:        none, macOS will ask ('allow' adds one)" ;;
+      esac
+    fi
   else
     echo "macOS firewall (incoming): off (games will not be asked)"
   fi
