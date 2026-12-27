@@ -41,8 +41,10 @@ el idioma del Mac:
   llegan a la pantalla, así que no pasan de los Hz del monitor.
 - **Internet permitido o bloqueado**: se elige por juego y la app lo recuerda. El
   bloqueo actúa al abrir el juego desde GameBridge (macOS pide tu contraseña); si
-  lo abres desde Finder o el Dock, tendrá internet. **Quitar reglas** deshace el
-  bloqueo.
+  lo abres desde Finder o el Dock, tendrá internet.
+- **Red**: muestra lo que hay puesto en este momento: si el juego abierto tiene
+  internet, si el firewall de macOS tiene una regla para las conexiones entrantes y
+  si las reglas de bloqueo están activas, con el botón para ponerlas o quitarlas.
 - **Añadir juego**: arrastra o elige un instalador (`.exe`/`.msi`) o la carpeta de
   un juego portable. El progreso se ve por pasos y el ícono sale del `.exe`.
 
@@ -99,6 +101,8 @@ tools/hud.sh      --name "Mi Juego" on           # contador de FPS
 tools/set-exe.sh  --name "Mi Juego"              # listar/cambiar el .exe que corre la app
 tools/icon.sh     --name "Mi Juego" from-exe     # ícono desde el .exe (o pásale una imagen)
 tools/firewall.sh --name "Mi Juego" allow        # regla permanente del firewall (sin más diálogos)
+tools/firewall.sh --name "Mi Juego" ask          # quitar esa regla (macOS volverá a preguntar)
+tools/firewall.sh --name "Mi Juego" status       # qué reglas hay puestas
 tools/firewall.sh --name "Mi Juego" offline      # lanzar el juego SIN acceso a internet
 tools/firewall.sh online                         # quitar el bloqueo (o reinicia el Mac)
 tools/perf.sh     --name "Mi Juego"              # CPU/RAM del juego en vivo (--log guarda historial)

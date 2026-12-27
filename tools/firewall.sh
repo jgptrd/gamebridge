@@ -21,6 +21,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 OFFLINE_GROUP="_gamebridge_offline"
 PF_ANCHOR="gamebridge_offline"
+# Reading PF needs root, so what was last done to the rules is noted here with the
+# id of the current boot: a restart always clears them.
+RULES_NOTE="$HOME/Library/Application Support/GameBridge/block-rules"
 
 usage() {
   cat <<EOF
@@ -28,18 +31,20 @@ Usage: tools/firewall.sh [COMMAND] --name NAME [--dir DIR]
 
   allow     Let the app's games accept incoming connections without asking
             (permanent rule on wine-preloader; asks for your password once)
+  ask       Remove that rule, so macOS asks again
   offline   Launch the app with NO internet access (asks for your password;
             lasts for that session's processes only)
   online    Remove the no-internet rules (next launches are normal again)
   test      Check that the no-internet block works, using curl, no game
   status    Show the firewall and no-internet state (default)
+  state     The same as key=value lines, for GameBridge.app
 EOF
 }
 
 ACTION="status"
 while [ $# -gt 0 ]; do
   case "$1" in
-    allow|offline|online|test|status) ACTION="$1"; shift ;;
+    allow|ask|offline|online|test|status|state) ACTION="$1"; shift ;;
     --name) APP_NAME="${2:?}"; shift 2 ;;
     --dir)  APP_DIR="${2:?}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -50,6 +55,58 @@ done
 SFW=/usr/libexec/ApplicationFirewall/socketfilterfw
 fw_on() { "$SFW" --getglobalstate 2>/dev/null | grep -q "enabled\|State = 1"; }
 group_exists() { dscl . -read "/Groups/$OFFLINE_GROUP" >/dev/null 2>&1; }
+
+group_id() { dscl . -read "/Groups/$OFFLINE_GROUP" PrimaryGroupID 2>/dev/null | awk '{print $2}'; }
+
+# Firewall entries that cover this app, as "Allow<TAB>path" or "Block<TAB>path": its
+# wine-preloader, or a per-launch copy that was allowed from macOS's own dialog.
+# (socketfilterfw --getappblocked says "permitted" for programs without a rule too.)
+incoming_rules() {
+  local path kind
+  "$SFW" --listapps 2>/dev/null |
+    sed -nE -e '/^[0-9]+ : /{s/^[0-9]+ : (.*[^ ]) *$/\1/;h;}' -e '/^ +\((Allow|Block)/{s/^ +\((Allow|Block).*/\1/;G;s/\n/	/;p;}' |
+    while IFS=$'\t' read -r kind path; do
+      case "$path" in *wine-preloader|*/winetemp-*) ;; *) continue ;; esac
+      if [ "$path" = "$PRELOADER" ] || cmp -s "$path" "$PRELOADER"; then printf '%s\t%s\n' "$kind" "$path"; fi
+    done
+}
+
+# off (firewall off) | allowed | session (allowed in macOS's dialog, which only lasts
+# while that copy of the game is open) | blocked | ask
+incoming_state() {
+  local rules
+  fw_on || { echo off; return; }
+  rules="$(incoming_rules)"
+  if grep -q '^Block' <<<"$rules"; then echo blocked
+  elif grep -q '^Allow.*/wine-preloader$' <<<"$rules"; then echo allowed
+  elif [ -n "$rules" ]; then echo session
+  else echo ask; fi
+}
+
+boot_id() { /usr/sbin/sysctl -n kern.bootsessionuuid; }
+note_rules() { mkdir -p "${RULES_NOTE%/*}" && printf '%s %s\n' "$1" "$(boot_id)" >"$RULES_NOTE"; }
+# loaded | none | unknown (used before this note existed, and not restarted since)
+rules_state() {
+  local state="" boot=""
+  if [ ! -f "$RULES_NOTE" ]; then
+    group_exists || { echo none; return; }
+    note_rules unknown
+  fi
+  read -r state boot <"$RULES_NOTE" || true
+  if [ "$boot" = "$(boot_id)" ]; then echo "$state"; else echo none; fi
+}
+
+# Groups of the app's Wine processes, one per line.
+running_groups() {
+  pgrep -f "$APP_CONTENTS/SharedSupport/wine/" | while read -r pid; do ps -o gid= -p "$pid"; done | tr -d ' ' | sort -u || true
+}
+# no | online | offline: what the open game has right now, whatever is chosen for the next launch
+running_state() {
+  local gids; gids="$(running_groups)"
+  if [ -z "$gids" ]; then echo no
+  elif [ "$gids" = "$(group_id)" ] && [ "$(rules_state)" != none ]; then echo offline
+  else echo online; fi
+}
 
 # Run a generated script as root, with the password asked by macOS itself.
 run_privileged() {
@@ -65,9 +122,9 @@ pf_rules() {
 # processes and close the game rather than let it run online unnoticed.
 confirm_offline() {
   local want gids i
-  want="$(dscl . -read "/Groups/$OFFLINE_GROUP" PrimaryGroupID 2>/dev/null | awk '{print $2}')"
+  want="$(group_id)"
   for i in $(seq 60); do
-    gids="$(pgrep -f "$APP_CONTENTS/SharedSupport/wine/" | while read -r pid; do ps -o gid= -p "$pid"; done | tr -d ' ' | sort -u || true)"
+    gids="$(running_groups)"
     if [ -n "$gids" ]; then
       [ -n "$want" ] && [ "$gids" = "$want" ] && return 0
       wineserver_kill
@@ -89,6 +146,7 @@ dseditgroup -o read '$OFFLINE_GROUP' >/dev/null 2>&1 ||
   echo "load anchor \"$PF_ANCHOR\" from \"\$RULES\""
 } >"\$RULES.full"
 pfctl -q -f "\$RULES.full"
+: >"\$RULES.loaded"
 pfctl -s info 2>/dev/null | grep -q 'Status: Enabled' || pfctl -q -e 2>/dev/null || true
 EOF
 }
@@ -106,8 +164,43 @@ status)
   else
     echo "No-internet group:         not created yet (first 'offline' run creates it)"
   fi
-  echo "Block rules state:         run 'tools/firewall.sh test' to verify (needs your password)"
+  case "$(rules_state)" in
+    loaded) echo "Block rules:               loaded until a restart or 'tools/firewall.sh online'" ;;
+    none)   echo "Block rules:               not loaded" ;;
+    *)      echo "Block rules:               unknown until a restart, 'test' or 'online'" ;;
+  esac
   exit 0
+  ;;
+
+state)
+  set_app_paths
+  require_app
+  PRELOADER="$APP_CONTENTS/SharedSupport/wine/bin/wine-preloader"
+  echo "incoming=$(incoming_state)"
+  echo "rules=$(rules_state)"
+  echo "running=$(running_state)"
+  G="$(group_id)"
+  if [ -n "$G" ] && ps -axo gid= | tr -d ' ' | grep -qx "$G"; then echo "blocked_open=yes"; else echo "blocked_open=no"; fi
+  ;;
+
+ask)
+  set_app_paths
+  require_app
+  PRELOADER="$APP_CONTENTS/SharedSupport/wine/bin/wine-preloader"
+  CMD=""
+  while IFS=$'\t' read -r _ path; do
+    [ -n "$path" ] && CMD="$CMD$SFW --remove $(printf '%q' "$path"); "
+  done <<EOF
+$(incoming_rules)
+EOF
+  if [ -z "$CMD" ]; then ok "There is no rule to remove."; exit 0; fi
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/gw.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+  printf '%s\n' "$CMD" >"$WORK/root.sh"
+  info "macOS will ask for your administrator password to remove the rule."
+  run_privileged "$WORK/root.sh" >/dev/null 2>&1 || true
+  [ -z "$(incoming_rules)" ] || die "Cancelled or failed; the rule is still there."
+  ok "Rule removed: macOS will ask when a game wants to accept connections."
   ;;
 
 allow)
@@ -150,6 +243,7 @@ offline)
   } >"$WORK/root.sh"
   info "macOS will ask for your administrator password to block the game's internet."
   OUT="$(run_privileged "$WORK/root.sh" 2>/dev/null || true)"
+  [ -f "$WORK/rules.loaded" ] && note_rules loaded
   case "$OUT" in
     *GB_OFFLINE_OK*)
       confirm_offline
@@ -174,7 +268,9 @@ test)
   } >"$WORK/root.sh"
   info "macOS will ask for your administrator password to run the check."
   OUT="$(run_privileged "$WORK/root.sh" 2>/dev/null || true)"
-  if ! /usr/bin/curl -sm 6 https://captive.apple.com >/dev/null 2>&1; then
+  [ -f "$WORK/rules.loaded" ] && note_rules loaded
+  mac_online() { /usr/bin/curl -sm 6 https://captive.apple.com >/dev/null 2>&1; }
+  if ! mac_online && ! mac_online; then
     warn "This Mac seems to have no internet right now; the test cannot tell anything."
     exit 1
   fi
@@ -193,7 +289,7 @@ online)
   info "macOS will ask for your administrator password to remove the rules."
   OUT="$(run_privileged "$WORK/root.sh" 2>/dev/null || true)"
   case "$OUT" in
-    *GB_ONLINE_OK*) ok "No-internet rules removed; everything launches normally again." ;;
+    *GB_ONLINE_OK*) note_rules none; ok "No-internet rules removed; everything launches normally again." ;;
     *)              die "Cancelled or failed; the rules (if any) are still loaded." ;;
   esac
   ;;

@@ -203,6 +203,29 @@ struct Game: Identifiable, Equatable {
     }
 }
 
+/// What is in place on this Mac for a game's network, from tools/firewall.sh state.
+struct NetworkState: Equatable {
+    enum Incoming: String { case off, allowed, session, blocked, ask }
+    enum Rules: String { case loaded, none, unknown }
+    enum Open: String { case no, online, offline }
+    var incoming: Incoming
+    var rules: Rules
+    var open: Open
+    /// Some game, maybe another one, is open with its internet blocked.
+    var blockedOpen: Bool
+
+    init?(_ output: String) {
+        var v: [String: String] = [:]
+        for line in output.split(separator: "\n") {
+            let p = line.split(separator: "=", maxSplits: 1)
+            if p.count == 2 { v[String(p[0])] = String(p[1]) }
+        }
+        guard let i = v["incoming"].flatMap(Incoming.init), let r = v["rules"].flatMap(Rules.init),
+              let o = v["running"].flatMap(Open.init) else { return nil }
+        incoming = i; rules = r; open = o; blockedOpen = v["blocked_open"] == "yes"
+    }
+}
+
 func graphicsHint(_ renderer: String) -> String {
     switch renderer {
     case "d3dmetal": return t("Para DirectX 12 y juegos Unreal.", "For DirectX 12 and Unreal games.")
@@ -281,6 +304,10 @@ struct ContentView: View {
                                     Circle().fill(Theme.good).frame(width: 6, height: 6)
                                     Text(t("En ejecución", "Running"))
                                 } else { Text(library.sizes[game.id] ?? " ") }
+                                if library.offline.contains(game.id) {
+                                    Image(systemName: "lock.fill").font(.system(size: 9))
+                                        .accessibilityLabel(t("Internet bloqueado", "Internet blocked"))
+                                }
                             }
                             .font(.caption).foregroundStyle(.secondary)
                         }
@@ -335,6 +362,8 @@ struct GamePage: View {
     @State private var hud: Bool
     @State private var launching = false
     @State private var confirmUninstall = false
+    @State private var confirmRules = false
+    @State private var network: NetworkState?
     @State private var choosingMetrics = false
     @State private var info: Message?
     @State private var failure: Message?
@@ -365,8 +394,8 @@ struct GamePage: View {
                 header
                 MacStatus(monitor: monitor)
                 playSection
-                toolsSection
                 networkSection
+                toolsSection
                 Card {
                     Row(title: t("Desinstalar", "Uninstall"),
                         detail: t("La app y los datos del juego van a la Papelera.", "The app and the game's data go to the Trash.")) {
@@ -381,6 +410,17 @@ struct GamePage: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.background)
+        .task(id: isRunning) { await refreshNetwork() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refreshNetwork() }
+        }
+        .alert(t("¿Quitar las reglas ahora?", "Remove the rules now?"), isPresented: $confirmRules) {
+            Button(t("Quitar", "Remove"), role: .destructive) { removeRules() }
+            Button(t("Cancelar", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("Hay un juego abierto sin internet. Si quitas las reglas, volverá a tener conexión.",
+                   "A game is open with no internet. If you remove the rules, it will be online again."))
+        }
         .sheet(item: $info) { InfoSheet(message: $0) { info = nil } }
         .sheet(isPresented: $choosingMetrics) { CounterSheet(monitor: monitor, icon: library.icons[game.id]) { choosingMetrics = false } }
         .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
@@ -409,6 +449,9 @@ struct GamePage: View {
                     Circle().fill(isRunning ? AnyShapeStyle(Theme.good) : AnyShapeStyle(.tertiary)).frame(width: 7, height: 7)
                     Text(([isRunning ? t("En ejecución", "Running") : t("Listo para jugar", "Ready to play"),
                            rendererName, library.sizes[game.id]] as [String?]).compactMap { $0 }.joined(separator: " · "))
+                    if noInternet {
+                        Badge(text: t("Sin internet", "No internet"), symbol: "lock.fill", color: Theme.high)
+                    }
                 }
                 .font(.system(size: 12)).foregroundStyle(.secondary)
             }
@@ -424,6 +467,9 @@ struct GamePage: View {
             .disabled(launching)
         }
     }
+
+    /// The open game's real state; when closed, what it will have on the next launch.
+    var noInternet: Bool { isRunning ? network?.open == .offline : isOffline }
 
     var rendererName: String { ["d3dmetal": "D3DMetal", "dxvk": "DXVK"][renderer] ?? "DXMT" }
 
@@ -443,17 +489,6 @@ struct GamePage: View {
                                               "FPS, temperatures and fan over the game.")) {
                 if hud { Button(t("Elegir datos…", "Choose data…")) { choosingMetrics = true } }
                 Toggle(t("Contador de FPS", "FPS counter"), isOn: Binding(get: { hud }, set: setHud)).labelsHidden()
-            }
-            RowDivider()
-            Row(title: "Internet",
-                detail: isOffline
-                    ? t("Solo al abrirlo desde aquí. macOS pedirá tu contraseña.",
-                        "Only when opened from here. macOS will ask for your password.")
-                    : t("El juego tiene acceso normal a internet.", "The game has normal internet access.")) {
-                Segmented(title: "Internet",
-                          choices: [Choice(value: false, label: t("Permitido", "Allowed"), symbol: "globe"),
-                                    Choice(value: true, label: t("Bloqueado", "Blocked"), symbol: "lock.fill")],
-                          selection: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) }))
             }
         }
     }
@@ -486,29 +521,132 @@ struct GamePage: View {
 
     var networkSection: some View {
         Card(title: t("Red", "Network")) {
-            Row(title: t("Aviso de conexiones entrantes", "Incoming connections prompt"),
-                detail: t("Permítelas para que macOS deje de preguntar.", "Allow them so macOS stops asking.")) {
-                Button(t("Permitir", "Allow")) {
-                    runTask(t("Permitiendo las conexiones entrantes", "Allowing incoming connections"),
-                            "tools/firewall.sh", ["allow", "--name", game.id], nil)
+            Row(title: "Internet", badge: internetBadge, detail: internetDetail) {
+                Segmented(title: "Internet",
+                          choices: [Choice(value: false, label: t("Permitido", "Allowed"), symbol: "globe", tint: Theme.good),
+                                    Choice(value: true, label: t("Bloqueado", "Blocked"), symbol: "lock.fill", tint: Theme.high)],
+                          selection: Binding(get: { isOffline }, set: { library.setOffline(game.id, $0) }))
+            }
+            RowDivider()
+            Row(title: t("Conexiones entrantes", "Incoming connections"), badge: incomingBadge, detail: incomingDetail) {
+                switch network?.incoming {
+                case .allowed:
+                    Button(t("Quitar regla", "Remove rule")) {
+                        networkTask(t("Quitando la regla del firewall", "Removing the firewall rule"), ["ask", "--name", game.id])
+                    }
+                case .ask, .blocked:
+                    Button(t("Permitir", "Allow")) {
+                        networkTask(t("Permitiendo las conexiones entrantes", "Allowing incoming connections"), ["allow", "--name", game.id])
+                    }
+                case .session:
+                    Button(t("Permitir siempre", "Always allow")) {
+                        networkTask(t("Permitiendo las conexiones entrantes", "Allowing incoming connections"), ["allow", "--name", game.id])
+                    }
+                case .off, nil: EmptyView()
                 }
             }
             RowDivider()
-            Row(title: t("Bloqueo de internet", "Internet block"),
-                detail: t("Compartido por todos los juegos.", "Shared by all games.")) {
+            Row(title: t("Reglas de bloqueo", "Block rules"), badge: rulesBadge, detail: rulesDetail) {
                 Button(t("Probar", "Test")) {
-                    runTask(t("Probando el bloqueo de internet", "Testing the internet block"),
-                            "tools/firewall.sh", ["test"], nil)
+                    networkTask(t("Probando el bloqueo de internet", "Testing the internet block"), ["test"])
                 }
-                Button(t("Quitar reglas", "Remove rules")) {
-                    runTask(t("Quitando las reglas de bloqueo", "Removing the block rules"),
-                            "tools/firewall.sh", ["online"], nil)
+                if let r = network?.rules, r != .none {
+                    Button(t("Quitar", "Remove")) {
+                        if network?.blockedOpen == true { confirmRules = true } else { removeRules() }
+                    }
                 }
             }
         }
     }
 
+    /// Only while the game is open: the choice beside it is for the next launch.
+    var internetBadge: Badge? {
+        guard isRunning else { return nil }
+        switch network?.open {
+        case .online: return Badge(text: t("Ahora: con internet", "Now: online"), symbol: "globe", color: Theme.good)
+        case .offline: return Badge(text: t("Ahora: bloqueado", "Now: blocked"), symbol: "lock.fill", color: Theme.high)
+        case .no, nil: return nil
+        }
+    }
+
+    var internetDetail: String {
+        switch (isRunning ? network?.open : nil, isOffline) {
+        case (.online, true):
+            return t("El juego abierto sigue con internet. Ciérralo y pulsa Jugar para bloquearlo.",
+                     "The open game still has internet. Quit it and press Play to block it.")
+        case (.offline, false):
+            return t("El juego abierto sigue bloqueado. Ciérralo y ábrelo de nuevo para darle internet.",
+                     "The open game is still blocked. Quit it and open it again to give it internet.")
+        case (.online, false): return t("El juego abierto tiene internet.", "The open game has internet.")
+        case (.offline, true): return t("El juego abierto no tiene internet.", "The open game has no internet.")
+        case (_, true):
+            return t("Al pulsar Jugar se abrirá sin internet. macOS pedirá tu contraseña.",
+                     "Play will open it with no internet. macOS will ask for your password.")
+        case (_, false): return t("El juego se abrirá con internet.", "The game will open with internet.")
+        }
+    }
+
+    var incomingBadge: Badge? {
+        switch network?.incoming {
+        case .allowed: return Badge(text: t("Permitidas", "Allowed"), symbol: "checkmark", color: Theme.good)
+        case .session: return Badge(text: t("Permitidas por ahora", "Allowed for now"), symbol: "clock", color: Theme.good)
+        case .ask: return Badge(text: t("Sin regla", "No rule"), symbol: "questionmark", color: .secondary)
+        case .blocked: return Badge(text: t("Bloqueadas", "Blocked"), symbol: "xmark", color: Theme.high)
+        case .off: return Badge(text: t("No hace falta", "Not needed"), symbol: "checkmark", color: .secondary)
+        case nil: return nil
+        }
+    }
+
+    var incomingDetail: String {
+        switch network?.incoming {
+        case .allowed: return t("Regla instalada en el firewall de macOS: no preguntará.",
+                                "Rule installed in the macOS firewall: it won't ask.")
+        case .session: return t("Lo aceptaste en el aviso de macOS; volverá a preguntar en otra partida.",
+                                "You accepted macOS's prompt; it will ask again another time you play.")
+        case .ask: return t("macOS preguntará cuando el juego quiera recibir a otros jugadores.",
+                            "macOS will ask when the game wants to accept other players.")
+        case .blocked: return t("El firewall de macOS no deja entrar a otros jugadores.",
+                                "The macOS firewall keeps other players out.")
+        case .off: return t("El firewall de macOS está apagado.", "The macOS firewall is off.")
+        case nil: return t("Comprobando…", "Checking…")
+        }
+    }
+
+    var rulesBadge: Badge? {
+        switch network?.rules {
+        case .loaded: return Badge(text: t("Activas", "Active"), symbol: "lock.fill", color: Theme.high)
+        case Optional.some(.none): return Badge(text: t("Inactivas", "Not active"), symbol: "minus", color: .secondary)
+        case .unknown: return Badge(text: t("Sin comprobar", "Not checked"), symbol: "questionmark", color: .secondary)
+        case nil: return nil
+        }
+    }
+
+    var rulesDetail: String {
+        switch network?.rules {
+        case .loaded: return t("Hasta que reinicies el Mac. Solo afectan a los juegos abiertos como Bloqueado.",
+                               "Until you restart the Mac. They only affect games opened as Blocked.")
+        case Optional.some(.none): return t("Se activan solas al abrir un juego como Bloqueado.",
+                                            "They turn on by themselves when you open a game as Blocked.")
+        case .unknown: return t("Se sabrá al probarlas, quitarlas o reiniciar el Mac.",
+                                "Test or remove them, or restart the Mac, to know.")
+        case nil: return t("Comprobando…", "Checking…")
+        }
+    }
+
     // MARK: Actions
+
+    func refreshNetwork() async {
+        let r = await capture(scriptProcess("tools/firewall.sh", ["state", "--name", game.id]))
+        network = NetworkState(r.output)
+    }
+
+    func networkTask(_ title: String, _ args: [String]) {
+        runTask(title, "tools/firewall.sh", args) { _ in Task { await refreshNetwork() } }
+    }
+
+    func removeRules() {
+        networkTask(t("Quitando las reglas de bloqueo", "Removing the block rules"), ["online"])
+    }
 
     func play() {
         guard !isRunning else { NSWorkspace.shared.open(game.url); return }
@@ -545,6 +683,7 @@ struct GamePage: View {
             launching = false
             if r.code != 0 { monitor.end() }
             await library.refreshRunning()
+            await refreshNetwork()
             if r.code != 0 {
                 failure = Message(title: t("El juego no se abrió", "The game was not opened"), text: lastLine(r.output))
             }

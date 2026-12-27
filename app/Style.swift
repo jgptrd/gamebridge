@@ -1,6 +1,6 @@
 // GameBridge — the app's look: colors, cards, rows and controls shared by its screens.
-// Quiet surfaces and large numbers; green, orange and red only ever mean "how hot or
-// how full", and the lines of the chart use other colors.
+// Quiet surfaces and large numbers; green, orange and red mean "fine", "notice" and
+// "act", always with a word beside them, and the lines of the chart use other colors.
 
 import SwiftUI
 import Charts
@@ -84,13 +84,17 @@ struct Card<Content: View>: View {
 
 struct Row<Trailing: View>: View {
     let title: String
+    var badge: Badge?
     var detail: String?
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium))
+                HStack(spacing: 7) {
+                    Text(title).font(.system(size: 13, weight: .medium))
+                    badge
+                }
                 if let detail {
                     Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -101,6 +105,24 @@ struct Row<Trailing: View>: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
         .frame(minHeight: 44)
+    }
+}
+
+/// What is true right now, next to a row's title.
+struct Badge: View {
+    let text: String
+    let symbol: String
+    let color: Color
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 9, weight: .bold))
+            Text(text).font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 7).frame(height: 18)
+        .background(color.opacity(0.14), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -136,6 +158,8 @@ struct Choice<Value: Hashable>: Identifiable {
     let value: Value
     let label: String
     var symbol: String?
+    /// Color of the option while it is the chosen one.
+    var tint: Color?
     var id: Value { value }
 }
 
@@ -156,7 +180,7 @@ struct Segmented<Value: Hashable>: View {
                         if let s = c.symbol { Image(systemName: s).font(.system(size: 11, weight: .medium)) }
                         Text(c.label).font(.system(size: 12, weight: on ? .semibold : .medium))
                     }
-                    .foregroundStyle(on ? .primary : .secondary)
+                    .foregroundStyle(on ? AnyShapeStyle(c.tint ?? .primary) : AnyShapeStyle(.secondary))
                     .padding(.horizontal, 11).frame(height: 24)
                     .background {
                         if on {
