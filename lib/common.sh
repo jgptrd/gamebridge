@@ -5,7 +5,7 @@
 # Derived from github.com/jgptrd/warframe-macos-wrapper (MIT), generalized to
 # wrap any Windows game.
 
-GW_VERSION="0.4.0"
+GW_VERSION="0.4.1"
 
 # --- Pinned upstream components ------------------------------------------------
 # Downloaded from Sikarugir's official GitHub releases at install time. They are
