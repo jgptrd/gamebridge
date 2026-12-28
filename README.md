@@ -158,9 +158,7 @@ tools/wine-cmd.sh --name "Mi Juego" winecfg      # correr winecfg/regedit/etc. e
 Basado en el trabajo de [Sikarugir](https://github.com/Sikarugir-App) (Gcenx y
 colaboradores), [CodeWeavers](https://www.codeweavers.com/) y el proyecto
 [Wine](https://www.winehq.org/), [DXMT](https://github.com/3Shain/dxmt) de
-3Shain, D3DMetal de Apple (Game Porting Toolkit) y MoltenVK de Khronos Group. El
-aspecto de la app se inspira en [FanBar](https://github.com/helson-lin/FanBar),
-sin usar su código.
+3Shain, D3DMetal de Apple (Game Porting Toolkit) y MoltenVK de Khronos Group.
 Scripts bajo licencia MIT ([LICENSE](LICENSE)); los componentes de terceros se
 descargan de sus autores al instalar. Escrito con ayuda de
 [Claude Code](https://claude.com/claude-code).
