@@ -316,7 +316,8 @@ struct CommandsPage: View {
             }
             Text(t("Elige el juego, haz clic en un comando para copiarlo y pégalo en Terminal.",
                    "Choose the game, click a command to copy it and paste it in Terminal."))
-                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                // Not fixedSize: outside a scroll view it would make the window's minimum height huge.
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 14) {
                 legend(Theme.cpuLine, t("Ya rellenado", "Already filled in"))
                 legend(Theme.high, t("Ejemplo: cámbialo por lo tuyo", "Example: replace it with yours"))

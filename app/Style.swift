@@ -320,18 +320,11 @@ struct MacStatus: View {
     private var chart: some View {
         let points = monitor.history.filter { $0.at.timeIntervalSinceNow > -Double(minutes) * 60 }
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                Text(t("Temperatura", "Temperature")).font(.system(size: 13, weight: .semibold))
-                legend("CPU", Theme.cpuLine, .cpuTemp)
-                legend("GPU", Theme.gpuLine, .gpuTemp)
-                Spacer()
-                if let w = monitor.values[.power] {
-                    Text(t("Consumo", "Power") + String(format: " %.0f W", w))
-                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                }
-                Segmented(title: t("Periodo", "Period"),
-                          choices: [Choice(value: 10, label: "10 min"), Choice(value: 60, label: "1 h")],
-                          selection: $minutes)
+            // In a narrow window the power gives way first, so nothing breaks in two lines.
+            ViewThatFits(in: .horizontal) {
+                chartHeader(power: t("Consumo ", "Power "))
+                chartHeader(power: "")
+                chartHeader(power: nil)
             }
             Chart {
                 RuleMark(y: .value("", 95)).lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 4])).foregroundStyle(Theme.high.opacity(0.7))
@@ -359,6 +352,22 @@ struct MacStatus: View {
                 }
             }
             .accessibilityLabel(t("Temperatura de CPU y GPU en el tiempo", "CPU and GPU temperature over time"))
+        }
+    }
+
+    private func chartHeader(power: String?) -> some View {
+        HStack(spacing: 14) {
+            Text(t("Temperatura", "Temperature")).font(.system(size: 13, weight: .semibold)).fixedSize()
+            legend("CPU", Theme.cpuLine, .cpuTemp).fixedSize()
+            legend("GPU", Theme.gpuLine, .gpuTemp).fixedSize()
+            Spacer(minLength: 0)
+            if let power, let w = monitor.values[.power] {
+                Text(power + String(format: "%.0f W", w))
+                    .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            }
+            Segmented(title: t("Periodo", "Period"),
+                      choices: [Choice(value: 10, label: "10 min"), Choice(value: 60, label: "1 h")],
+                      selection: $minutes)
         }
     }
 
