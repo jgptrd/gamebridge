@@ -56,7 +56,7 @@ if [ -d "$APP_PATH" ]; then
   if app_is_running; then
     info "Stopping $APP_NAME"
     wineserver_kill
-    pkill -f "$APP_CONTENTS/MacOS/" 2>/dev/null || true
+    pkill -f "$(re_escape "$APP_CONTENTS")/MacOS/" 2>/dev/null || true
   fi
 
   if [ "$DELETE" = 1 ]; then

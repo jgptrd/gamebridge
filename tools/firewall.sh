@@ -98,7 +98,7 @@ rules_state() {
 
 # Groups of the app's Wine processes, one per line.
 running_groups() {
-  pgrep -f "$APP_CONTENTS/SharedSupport/wine/" | while read -r pid; do ps -o gid= -p "$pid"; done | tr -d ' ' | sort -u || true
+  pgrep -f "$(re_escape "$APP_CONTENTS")/SharedSupport/wine/" | while read -r pid; do ps -o gid= -p "$pid"; done | tr -d ' ' | sort -u || true
 }
 # no | online | offline: what the open game has right now, whatever is chosen for the next launch
 running_state() {
@@ -128,7 +128,7 @@ confirm_offline() {
     if [ -n "$gids" ]; then
       [ -n "$want" ] && [ "$gids" = "$want" ] && return 0
       wineserver_kill
-      pkill -f "$APP_CONTENTS/MacOS/" 2>/dev/null || true
+      pkill -f "$(re_escape "$APP_CONTENTS")/MacOS/" 2>/dev/null || true
       die "The block could not be applied to $APP_NAME, so it was closed."
     fi
     sleep 0.5

@@ -33,8 +33,8 @@ require_app
 if [ -z "$TARGET" ]; then
   echo "Current: C:$(printf '%s' "$(get_program || echo ' (not set)')" | tr '/' '\\')"
   echo "Candidates found in C:\\ :"
-  find_game_exes "$PFX/drive_c" | grep -v "/drive_c/windows/" |
-    sed "s|^$PFX/drive_c|  C:|" | tr '/' '\\' | head -n 20
+  find_game_exes "$PFX/drive_c" | grep -Ev "/drive_c/(windows|Program Files( \(x86\))?/(Internet Explorer|Windows Media Player|Windows NT))/" |
+    sed "s|^$PFX/drive_c|  C:|" | tr '/' '\\' | head -n 20 || true
   exit 0
 fi
 

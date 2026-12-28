@@ -21,7 +21,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/scripts"
 swiftc -O -parse-as-library \
   -target "arm64-apple-macosx${MACOS_MIN%.*}.0" \
   -o "$APP/Contents/MacOS/GameBridge" \
-  "$ROOT/app/GameBridge.swift" "$ROOT/app/Monitor.swift" "$ROOT/app/Style.swift"
+  "$ROOT/app/GameBridge.swift" "$ROOT/app/Monitor.swift" "$ROOT/app/Style.swift" \
+  "$ROOT/app/Commands.swift"
 
 echo "Bundling scripts..."
 cp "$ROOT/install.sh" "$ROOT/uninstall.sh" "$APP/Contents/Resources/scripts/"

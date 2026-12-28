@@ -204,6 +204,36 @@ struct Segmented<Value: Hashable>: View {
     }
 }
 
+/// Pop-up menu with the look of the rows' buttons, for long or many options.
+struct WellMenu: View {
+    let title: String
+    let label: String
+    let options: [String]
+    let selected: Int?
+    let width: CGFloat
+    let choose: (Int) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(options.indices, id: \.self) { i in
+                Toggle(options[i], isOn: Binding(get: { i == selected }, set: { _ in choose(i) }))
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(label).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 10).frame(width: width, height: 26)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel(title).accessibilityValue(label)
+    }
+}
+
 extension Theme {
     static let selected = dynamic(light: (1, 1, 1), dark: (0.235, 0.235, 0.25))
 }

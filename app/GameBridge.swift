@@ -256,6 +256,10 @@ struct ContentView: View {
     @StateObject private var library = Library()
     @StateObject private var runner = Runner()
     @State private var selection: String?
+    /// The game the commands are filled in with: the last one selected.
+    @State private var commandsGame: String?
+    /// "/" cannot be part of a game's name.
+    private let commandsPage = "/commands"
     @State private var adding = false
     @State private var showTask = false
     private let tick = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
@@ -264,8 +268,10 @@ struct ContentView: View {
         NavigationSplitView {
             sidebar.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 300)
         } detail: {
-            if let game = library.games.first(where: { $0.id == selection }) {
-                GamePage(game: game, library: library, runTask: runTask).id(game.id)
+            if selection == commandsPage {
+                CommandsPage(library: library, game: $commandsGame)
+            } else if let game = library.games.first(where: { $0.id == selection }) {
+                GamePage(game: game, library: library, openCommands: { selection = commandsPage }, runTask: runTask).id(game.id)
             } else {
                 emptyState
             }
@@ -275,6 +281,7 @@ struct ContentView: View {
         .frame(minWidth: 740, minHeight: 500)
         .onAppear { library.reload(); selectFirstIfNeeded() }
         .onChange(of: library.games) { selectFirstIfNeeded() }
+        .onChange(of: selection) { if selection != commandsPage { commandsGame = selection } }
         .onReceive(tick) { _ in Task { await library.refreshRunning() } }
         .sheet(isPresented: $adding) {
             AddGameSheet(taken: Set(library.games.map { $0.id.lowercased() })) { install in
@@ -316,6 +323,9 @@ struct ContentView: View {
                     .tag(game.id)
                 }
             }
+            Section(t("Avanzado", "Advanced")) {
+                Label(t("Comandos", "Commands"), systemImage: "terminal").tag(commandsPage)
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
@@ -341,7 +351,9 @@ struct ContentView: View {
     }
 
     func selectFirstIfNeeded() {
-        if !library.games.contains(where: { $0.id == selection }) { selection = library.games.first?.id }
+        func exists(_ id: String?) -> Bool { library.games.contains { $0.id == id } }
+        if selection != commandsPage, !exists(selection) { selection = library.games.first?.id }
+        if !exists(commandsGame) { commandsGame = library.games.first?.id }
     }
 
     func runTask(_ title: String, _ script: String, _ args: [String], _ onDone: ((Bool) -> Void)?) {
@@ -356,6 +368,7 @@ struct GamePage: View {
     let game: Game
     @ObservedObject var library: Library
     @ObservedObject private var monitor = Monitor.shared
+    let openCommands: () -> Void
     let runTask: (String, String, [String], ((Bool) -> Void)?) -> Void
 
     @State private var renderer: String
@@ -368,10 +381,11 @@ struct GamePage: View {
     @State private var info: Message?
     @State private var failure: Message?
 
-    init(game: Game, library: Library,
+    init(game: Game, library: Library, openCommands: @escaping () -> Void,
          runTask: @escaping (String, String, [String], ((Bool) -> Void)?) -> Void) {
         self.game = game
         self.library = library
+        self.openCommands = openCommands
         self.runTask = runTask
         _renderer = State(initialValue: game.renderer)
         _hud = State(initialValue: game.hud)
@@ -515,6 +529,11 @@ struct GamePage: View {
                     runTask(t("Instalando el runtime de Visual C++", "Installing the Visual C++ runtime"),
                             "tools/vcredist.sh", ["--name", game.id], nil)
                 }
+            }
+            RowDivider()
+            Row(title: "Terminal", detail: t("Comandos listos para copiar, con este juego ya puesto.",
+                                             "Commands ready to copy, already set to this game.")) {
+                Button(t("Ver comandos", "See commands")) { openCommands() }
             }
         }
     }
@@ -736,6 +755,21 @@ struct GamePage: View {
 
 struct Install { let name: String; let args: [String] }
 
+/// Safe for file names and for the scripts' quoting ("Baldur's" keeps a typographic ’).
+func cleanGameName(_ name: String) -> String {
+    name.replacingOccurrences(of: "'", with: "’")
+        .components(separatedBy: CharacterSet(charactersIn: "/\\:\"$`")).joined()
+        .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
+}
+
+func suggestedName(for url: URL) -> String {
+    let base = url.hasDirectoryPath ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+    let words = base
+        .replacingOccurrences(of: "(?i)setup|installer|offline", with: " ", options: .regularExpression)
+        .split { $0 == "_" || $0 == "-" || $0 == " " }
+    return words.isEmpty ? base : words.joined(separator: " ")
+}
+
 struct AddGameSheet: View {
     let taken: Set<String>
     let done: (Install?) -> Void
@@ -748,13 +782,7 @@ struct AddGameSheet: View {
     @State private var problem = ""
     @State private var dropping = false
 
-    /// Safe for file names and for the scripts' quoting ("Baldur's" keeps a typographic ’).
-    var cleanName: String {
-        name.replacingOccurrences(of: "'", with: "’")
-            .components(separatedBy: CharacterSet(charactersIn: "/\\:\"$`")).joined()
-            .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
-    }
-
+    var cleanName: String { cleanGameName(name) }
     var rendererHint: String { graphicsHint(renderer) }
     var isFolder: Bool { source?.hasDirectoryPath ?? false }
 
@@ -842,19 +870,11 @@ struct AddGameSheet: View {
             problem = t("Elige un .exe, un .msi o una carpeta.", "Choose an .exe, an .msi or a folder.")
             return false
         }
-        let previous = source.map(suggestName) ?? ""
+        let previous = source.map(suggestedName) ?? ""
         source = URL(fileURLWithPath: u.path, isDirectory: isDir.boolValue)
-        if name.isEmpty || name == previous { name = suggestName(from: source!) }
+        if name.isEmpty || name == previous { name = suggestedName(for: source!) }
         problem = ""
         return true
-    }
-
-    func suggestName(from url: URL) -> String {
-        let base = url.hasDirectoryPath ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
-        let words = base
-            .replacingOccurrences(of: "(?i)setup|installer|offline", with: " ", options: .regularExpression)
-            .split { $0 == "_" || $0 == "-" || $0 == " " }
-        return words.isEmpty ? base : words.joined(separator: " ")
     }
 
     func submit() {

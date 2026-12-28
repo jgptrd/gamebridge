@@ -45,6 +45,9 @@ el idioma del Mac:
 - **Red**: muestra lo que hay puesto en este momento: si el juego abierto tiene
   internet, si el firewall de macOS tiene una regla para las conexiones entrantes y
   si las reglas de bloqueo están activas, con el botón para ponerlas o quitarlas.
+- **Comandos**: todo lo que se puede hacer desde la terminal, agrupado por problema
+  (no abre, va lento, internet…) y ya rellenado con el juego que elijas, su `.exe` y
+  tus archivos. Un clic copia el comando con la ruta completa, listo para pegar.
 - **Añadir juego**: arrastra o elige un instalador (`.exe`/`.msi`) o la carpeta de
   un juego portable. El progreso se ve por pasos y el ícono sale del `.exe`.
 
@@ -58,7 +61,8 @@ el mismo asistente de instalación pero con diálogos nativos, sin compilar nada
 ## Desde la terminal (opcional)
 
 Todo lo de la app también está disponible como comandos, para scripts o usuarios
-avanzados. Dos modos según lo que tengas:
+avanzados. La sección **Comandos** de la app te los da ya escritos para cada juego;
+los de aquí se ejecutan desde la carpeta del repositorio. Dos modos según lo que tengas:
 
 **1. Juego ya instalado** (una carpeta "portable" con el `.exe` y sus datos,
 por ejemplo copiada de un PC con Windows):

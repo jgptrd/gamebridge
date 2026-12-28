@@ -42,11 +42,13 @@ require_app
 # app's C:\Games\<name>, and - when no other wrapper is running - the rest of
 # the winetemp Wine services (services.exe, explorer.exe, ...).
 app_pids() {
+  local path name
+  path="$(re_escape "$APP_PATH")"; name="$(re_escape "$APP_NAME")"
   {
-    pgrep -f "$APP_PATH" 2>/dev/null
-    pgrep -f "winetemp-.*Games.$APP_NAME" 2>/dev/null
+    pgrep -f "$path" 2>/dev/null
+    pgrep -f "winetemp-.*Games.$name" 2>/dev/null
     local ours others
-    ours="$(pgrep -f "$APP_PATH.*wineserver|wineserver.*$APP_PATH" 2>/dev/null | wc -l | tr -d ' ')"
+    ours="$(pgrep -f "$path.*wineserver|wineserver.*$path" 2>/dev/null | wc -l | tr -d ' ')"
     others="$(pgrep -f "SharedSupport/wine/.*wineserver" 2>/dev/null | wc -l | tr -d ' ')"
     if [ "$ours" -gt 0 ] && [ "$ours" = "$others" ]; then
       pgrep -f '/winetemp-' 2>/dev/null

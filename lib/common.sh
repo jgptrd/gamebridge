@@ -76,10 +76,8 @@ PLISTBUDDY=/usr/libexec/PlistBuddy
 
 plist_get() { "$PLISTBUDDY" -c "Print ':$1'" "$APP_PLIST" 2>/dev/null; }
 
-plist_set_string() {
-  "$PLISTBUDDY" -c "Set ':$1' '$2'" "$APP_PLIST" 2>/dev/null ||
-    "$PLISTBUDDY" -c "Add ':$1' string '$2'" "$APP_PLIST"
-}
+# plutil, because PlistBuddy cannot take a value with an apostrophe.
+plist_set_string() { plutil -replace "$1" -string "$2" "$APP_PLIST"; }
 
 plist_set_int() {
   "$PLISTBUDDY" -c "Set ':$1' $2" "$APP_PLIST" 2>/dev/null ||
@@ -132,9 +130,12 @@ run_wine()        { wine_env "$WINE_BIN/wine" "$@"; }
 wineserver_wait() { wine_env "$WINE_BIN/wineserver" -w; }
 wineserver_kill() { wine_env "$WINE_BIN/wineserver" -k >/dev/null 2>&1 || true; }
 
+# A path as a literal pattern for pgrep/pkill: names can have parentheses, "+"...
+re_escape() { printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\]/\\&/g'; }
+
 # Match the app's own Wine processes (wineserver runs whenever the app does), not
 # any process with a path inside the app.
-app_is_running() { pgrep -f "$APP_CONTENTS/SharedSupport/wine/" >/dev/null 2>&1; }
+app_is_running() { pgrep -f "$(re_escape "$APP_CONTENTS")/SharedSupport/wine/" >/dev/null 2>&1; }
 
 # Remove the Z: drive (a link to the Mac's whole disk) so the game only sees C:.
 # Wine may recreate it on engine updates; tools/status.sh reports its state.
