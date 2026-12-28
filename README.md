@@ -60,6 +60,8 @@ el mismo asistente de instalación pero con diálogos nativos, sin compilar nada
 
 ## Desde la terminal (opcional)
 
+![La sección Comandos](docs/img/gamebridge-comandos.png)
+
 Todo lo de la app también está disponible como comandos, para scripts o usuarios
 avanzados. La sección **Comandos** de la app te los da ya escritos para cada juego;
 los de aquí se ejecutan desde la carpeta del repositorio. Dos modos según lo que tengas:
