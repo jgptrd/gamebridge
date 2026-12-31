@@ -18,6 +18,11 @@ hdiutil create -quiet -volname GameBridge -srcfolder "$WORK/disk" -fs HFS+ -size
 hdiutil attach -quiet -nobrowse "$WORK/template.dmg"
 "${PYTHON:-python3}" "$HERE/layout.py" /Volumes/GameBridge "$WORK/layout"
 cp "$WORK/layout" /Volumes/GameBridge/.DS_Store
+
+# The disk's own icon: a file with this name, and the "has a custom icon" mark on the volume.
+swift "$HERE/disk-icon.swift" "$HERE/../assets/AppIcon.icns" "$WORK/disk.iconset"
+iconutil -c icns "$WORK/disk.iconset" -o /Volumes/GameBridge/.VolumeIcon.icns
+xattr -wx com.apple.FinderInfo "0000000000000000040000000000000000000000000000000000000000000000" /Volumes/GameBridge
 hdiutil detach -quiet /Volumes/GameBridge
 rm -f "$HERE/template.dmg"
 hdiutil convert -quiet "$WORK/template.dmg" -format UDZO -imagekey zlib-level=9 -o "$HERE/template.dmg"
