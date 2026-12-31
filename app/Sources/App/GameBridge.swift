@@ -151,6 +151,7 @@ struct Game: Identifiable, Equatable {
 
 @MainActor final class Library: ObservableObject {
     @Published var games: [Game] = []
+    private(set) var loaded = false
     @Published var sizes: [String: String] = [:]
     @Published var running: Set<String> = []
     @Published var icons: [String: NSImage] = [:]
@@ -166,6 +167,7 @@ struct Game: Identifiable, Equatable {
                         hud: on("METAL_HUD"))
         }
         .sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
+        loaded = true
         for g in games { icons[g.id] = Self.icon(of: g.url) }
         Task { await refreshSizes() }
         Task { await refreshRunning() }
@@ -263,6 +265,9 @@ struct ContentView: View {
     @State private var adding = false
     @State private var showTask = false
     @State private var askingFan = false
+    @State private var intro = IntroView.pending
+    /// The toolbar comes back when the intro starts to leave, so that it does not show on top.
+    @State private var toolbar = !IntroView.pending
     private let tick = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -279,15 +284,17 @@ struct ContentView: View {
         }
         .navigationTitle("GameBridge")
         .toolbarBackground(Theme.background, for: .windowToolbar)
+        .toolbar(toolbar ? .automatic : .hidden, for: .windowToolbar)
         .frame(minWidth: 740, minHeight: 500)
+        .overlay {
+            if intro {
+                IntroView(games: library.loaded ? library.games.count : nil, leaving: { toolbar = true }) { intro = false; askForFan() }
+            }
+        }
         .onAppear {
             library.reload(); selectFirstIfNeeded()
-            // Once; after that the fan controls themselves ask when they are first used.
-            let fan = FanController.shared, seen = "fanPermissionSeen"
-            if Monitor.shared.hasFan, fan.permission == .old || (fan.permission == .missing && !UserDefaults.standard.bool(forKey: seen)) {
-                UserDefaults.standard.set(true, forKey: seen)
-                askingFan = true
-            }
+            IntroView.pending = false
+            if !intro { askForFan() }
         }
         .sheet(isPresented: $askingFan) { FanPermissionSheet(fan: .shared) { askingFan = false } }
         .onChange(of: library.games) { selectFirstIfNeeded() }
@@ -357,6 +364,15 @@ struct ContentView: View {
                    "Add a Windows installer or a game's folder."))
         } actions: {
             Button(t("Añadir juego", "Add game")) { adding = true }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    /// Offers the fan permission once; after that the fan controls ask when they are first used.
+    private func askForFan() {
+        let fan = FanController.shared, seen = "fanPermissionSeen"
+        if Monitor.shared.hasFan, fan.permission == .old || (fan.permission == .missing && !UserDefaults.standard.bool(forKey: seen)) {
+            UserDefaults.standard.set(true, forKey: seen)
+            askingFan = true
         }
     }
 
