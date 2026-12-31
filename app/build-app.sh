@@ -1,13 +1,15 @@
 #!/bin/bash
-# Builds GameBridge.app (the mini UI) with the scripts bundled inside.
+# Builds GameBridge.app (the mini UI) with the scripts bundled inside, in dist/ unless
+# another folder is given.
 # Needs the Xcode Command Line Tools: xcode-select --install
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:-$ROOT}"
+OUT="${1:-$ROOT/dist}"
+SRC="$ROOT/app/Sources"
 APP="$OUT/GameBridge.app"
 MACOS_MIN="14.6"
-VERSION="$(sed -n 's/^GW_VERSION="\(.*\)"$/\1/p' "$ROOT/lib/common.sh")"
+VERSION="$(sed -n 's/^GW_VERSION="\(.*\)"$/\1/p' "$ROOT/scripts/lib/common.sh")"
 
 command -v swiftc >/dev/null || {
   echo "swiftc not found. Install the Command Line Tools: xcode-select --install" >&2
@@ -21,18 +23,17 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources/
 swiftc -O -parse-as-library \
   -target "arm64-apple-macosx${MACOS_MIN%.*}.0" \
   -o "$APP/Contents/MacOS/GameBridge" \
-  "$ROOT/app/GameBridge.swift" "$ROOT/app/Monitor.swift" "$ROOT/app/Style.swift" \
-  "$ROOT/app/Commands.swift" "$ROOT/app/SMC.swift" "$ROOT/app/Fan.swift" "$ROOT/app/FanControl.swift"
+  "$SRC"/App/*.swift "$SRC"/Shared/*.swift
 
-# The only part that runs as administrator, once tools/fan.sh installs it.
+# The only part that runs as administrator, once scripts/tools/fan.sh installs it.
 swiftc -O -parse-as-library \
   -target "arm64-apple-macosx${MACOS_MIN%.*}.0" \
   -o "$APP/Contents/Helpers/gamebridge-fan" \
-  "$ROOT/app/SMC.swift" "$ROOT/app/Fan.swift" "$ROOT/app/FanHelper.swift"
+  "$SRC"/FanService/*.swift "$SRC"/Shared/*.swift
 
 echo "Bundling scripts..."
-cp "$ROOT/install.sh" "$ROOT/uninstall.sh" "$APP/Contents/Resources/scripts/"
-cp -R "$ROOT/lib" "$ROOT/tools" "$APP/Contents/Resources/scripts/"
+cp "$ROOT/scripts/install.sh" "$ROOT/scripts/uninstall.sh" "$APP/Contents/Resources/scripts/"
+cp -R "$ROOT/scripts/lib" "$ROOT/scripts/tools" "$APP/Contents/Resources/scripts/"
 [ -f "$ROOT/app/assets/AppIcon.icns" ] && cp "$ROOT/app/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat >"$APP/Contents/Info.plist" <<PLIST

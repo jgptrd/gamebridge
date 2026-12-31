@@ -77,9 +77,9 @@ status)
   ;;
 
 allow)
-  # Inside the app the scripts are in Contents/Resources/scripts; in the repo, next to it.
+  # Inside the app the scripts are in Contents/Resources/scripts; in the repo, in dist/.
   HELPER="$ROOT/../../Helpers/gamebridge-fan"
-  [ -x "$HELPER" ] || HELPER="$ROOT/GameBridge.app/Contents/Helpers/gamebridge-fan"
+  [ -x "$HELPER" ] || HELPER="$ROOT/../dist/GameBridge.app/Contents/Helpers/gamebridge-fan"
   [ -x "$HELPER" ] || die "The fan service was not found. Build the app first: app/build-app.sh"
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/gw.XXXXXX")"
   trap 'rm -rf "$WORK"' EXIT

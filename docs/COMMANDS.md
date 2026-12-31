@@ -7,11 +7,11 @@ filled in for the game you choose; one click copies them.
 
 ![The Commands page](img/gamebridge-commands.png)
 
-The ones below run from the repository's folder:
+The ones below run from the repository's `scripts` folder:
 
 ```bash
 git clone https://github.com/jgptrd/gamebridge.git
-cd gamebridge
+cd gamebridge/scripts
 ```
 
 ## Add a game
@@ -70,8 +70,18 @@ Each one has `--help`. Those marked 🔑 ask for your password.
 
 ## Build the app
 
-It needs Apple's Command Line Tools (`xcode-select --install`):
+It needs Apple's Command Line Tools (`xcode-select --install`). From the repository's main
+folder:
 
 ```bash
-./app/build-app.sh
+./app/build-app.sh    # dist/GameBridge.app
+./app/build-dmg.sh    # the app and dist/GameBridge.dmg
 ```
+
+| Folder | What is in it |
+|---|---|
+| `app/Sources` | The app (`App`), the fan service (`FanService`) and what both use (`Shared`) |
+| `app/dmg` | The look of the `.dmg` window |
+| `scripts` | Everything on this page; the app carries a copy inside |
+| `docs` | The guides and pictures |
+| `dist` | What you build; not in the repository |

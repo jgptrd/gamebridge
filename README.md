@@ -30,9 +30,10 @@ Add a game, press Play. No terminal, no virtual machine, no Windows license.
 
 ## Get started
 
-1. Download `GameBridge.app.zip` from the
-   [latest release](https://github.com/jgptrd/gamebridge/releases/latest) and unzip it.
-2. Open it. The first time macOS blocks it, because the app is not notarized by Apple: go to
+1. Download `GameBridge.dmg` from the
+   [latest release](https://github.com/jgptrd/gamebridge/releases/latest), open it and drag
+   GameBridge to **Applications**.
+2. Open GameBridge from Applications. The first time macOS blocks it, because the app is not notarized by Apple: go to
    **System Settings → Privacy & Security** and choose **Open Anyway**.
 3. Press **Add game**, choose your installer or folder, and play.
 

@@ -19,9 +19,9 @@ enum Paths {
            FileManager.default.fileExists(atPath: r.appendingPathComponent("install.sh").path) {
             return r
         }
-        // Dev fallback: binary run from the repo (app/../)
+        // Dev fallback: a bare binary in the repo's dist/ folder.
         return URL(fileURLWithPath: CommandLine.arguments[0])
-            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts")
     }
     static var appsDir: URL {
         let env = ProcessInfo.processInfo.environment["GW_APP_DIR"]

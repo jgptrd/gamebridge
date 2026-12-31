@@ -2,6 +2,8 @@
 
 [← Back to the README](../README.md)
 
+The `tools/…` commands here are explained in [GameBridge from the terminal](COMMANDS.md).
+
 ## If a game does not open or runs badly
 
 - **It does not open.** The usual cause is a missing Visual C++ runtime: install it from the
