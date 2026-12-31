@@ -167,6 +167,8 @@ struct Choice<Value: Hashable>: Identifiable {
 struct Segmented<Value: Hashable>: View {
     let title: String
     let choices: [Choice<Value>]
+    /// Takes the whole width, in equal parts.
+    var wide = false
     @Binding var selection: Value
     @Namespace private var space
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -181,7 +183,7 @@ struct Segmented<Value: Hashable>: View {
                         Text(c.label).font(.system(size: 12, weight: on ? .semibold : .medium))
                     }
                     .foregroundStyle(on ? AnyShapeStyle(c.tint ?? .primary) : AnyShapeStyle(.secondary))
-                    .padding(.horizontal, 11).frame(height: 24)
+                    .padding(.horizontal, wide ? 4 : 11).frame(maxWidth: wide ? .infinity : nil).frame(height: 24)
                     .background {
                         if on {
                             RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.selected)
@@ -196,7 +198,7 @@ struct Segmented<Value: Hashable>: View {
         }
         .padding(2)
         .background(Theme.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .fixedSize()
+        .fixedSize(horizontal: !wide, vertical: true)
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1), value: selection)
         .accessibilityRepresentation {
             Picker(title, selection: $selection) { ForEach(choices) { Text($0.label).tag($0.value) } }
@@ -274,6 +276,7 @@ struct Gauge: View {
     }
 }
 
+/// Live readings, their history and, on Macs with a fan, its control.
 struct MacStatus: View {
     @ObservedObject var monitor: Monitor
     @AppStorage("chartMinutes") private var minutes = 10
@@ -289,6 +292,10 @@ struct MacStatus: View {
             .padding(14)
             RowDivider()
             chart.padding(14)
+            if monitor.hasFan {
+                RowDivider()
+                FanSection(monitor: monitor, fan: .shared)
+            }
         }
         .onAppear { monitor.watch(true) }
         .onDisappear { monitor.watch(false) }

@@ -33,6 +33,13 @@ el idioma del Mac:
   contador de FPS, ícono, registro, runtime de VC++ y desinstalar a la Papelera.
 - **Tu Mac ahora**: carga de CPU y GPU, memoria, ventilador y la temperatura de la
   última hora. Verde, naranja y rojo indican solo cuánto se calienta o se llena.
+- **Control del ventilador**, en esa misma sección: **Auto** (decide macOS),
+  **Rendimiento** (lo necesario para rondar los 80 °C), **Extremo** (siempre al máximo)
+  y **Manual**, donde fijas la temperatura a mantener o la velocidad. macOS pide tu
+  contraseña una vez por sesión y no se instala nada: al cerrar GameBridge, macOS vuelve
+  a llevar el ventilador. Nunca sale del rango del fabricante y, con una velocidad fija,
+  acelera solo si el Mac llega a 95 °C. No lo uses a la vez que otra app de ventiladores.
+  Probado en un Mac mini M4.
 - **Contador sobre el juego**, con los datos que elijas: FPS, tiempo por
   fotograma, uso de CPU y GPU, memoria, temperaturas, ventilador y consumo. Sale
   al abrir el juego desde GameBridge, que debe seguir abierto, y va en la posición

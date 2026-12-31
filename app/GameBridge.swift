@@ -1003,9 +1003,9 @@ struct InfoSheet: View {
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Closing the window must not take the counter away from an open game.
+    /// Closing the window must not take the counter, or the chosen fan speed, away from an open game.
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool {
-        MainActor.assumeIsolated { Monitor.shared.game == nil }
+        MainActor.assumeIsolated { Monitor.shared.game == nil && !FanController.shared.active }
     }
 }
 

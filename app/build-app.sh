@@ -16,13 +16,19 @@ command -v swiftc >/dev/null || {
 
 echo "Compiling the app..."
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/scripts"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources/scripts"
 
 swiftc -O -parse-as-library \
   -target "arm64-apple-macosx${MACOS_MIN%.*}.0" \
   -o "$APP/Contents/MacOS/GameBridge" \
   "$ROOT/app/GameBridge.swift" "$ROOT/app/Monitor.swift" "$ROOT/app/Style.swift" \
-  "$ROOT/app/Commands.swift"
+  "$ROOT/app/Commands.swift" "$ROOT/app/SMC.swift" "$ROOT/app/Fan.swift" "$ROOT/app/FanControl.swift"
+
+# The only part that runs as administrator, and only while a fan mode is chosen.
+swiftc -O -parse-as-library \
+  -target "arm64-apple-macosx${MACOS_MIN%.*}.0" \
+  -o "$APP/Contents/Helpers/gamebridge-fan" \
+  "$ROOT/app/SMC.swift" "$ROOT/app/Fan.swift" "$ROOT/app/FanHelper.swift"
 
 echo "Bundling scripts..."
 cp "$ROOT/install.sh" "$ROOT/uninstall.sh" "$APP/Contents/Resources/scripts/"
