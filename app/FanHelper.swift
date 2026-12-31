@@ -1,8 +1,10 @@
-// GameBridge — the fan helper, the only part that runs as administrator.
-// The app starts it with the user's password and it lives only as long as the app:
-// nothing is installed. It reads one line of text (FanRequest) and every speed is kept
-// within what the hardware allows. When it ends, for whatever reason, macOS gets the
-// fan back: on a normal exit here, and otherwise through "restore", run right after.
+// GameBridge — the fan service, the only part that runs as administrator.
+// tools/fan.sh installs it once, with the user's password. launchd starts it when the app
+// connects to its socket, which only the user who installed it can open, and it leaves on
+// its own when nobody is connected. It understands one kind of message (FanRequest) and
+// keeps every speed within what the hardware allows. The connection is the lifeline: when
+// it closes, because the app quit or crashed, macOS gets the fan back. If the service
+// itself dies, launchd starts it again and the first thing it does is give the fan back.
 
 import Foundation
 
@@ -34,79 +36,101 @@ struct RealFan: FanHardware {
     }
 }
 
+@_silgen_name("launch_activate_socket")
+func launch_activate_socket(_ name: UnsafePointer<CChar>, _ fds: UnsafeMutablePointer<UnsafeMutablePointer<Int32>?>,
+                            _ count: UnsafeMutablePointer<Int>) -> Int32
+
+nonisolated(unsafe) var ending: sig_atomic_t = 0
+
 @main struct FanHelper {
-    static let statusFile = "/var/run/gamebridge-fan"
+    /// Exists while the fan is ours; one left behind means the service died holding it.
+    static let marker = "/var/run/" + fanServiceName + ".holding"
 
     static func main() {
-        let a = CommandLine.arguments
-        guard geteuid() == 0 else { fail("needs administrator rights") }
-        switch (a.count, a.dropFirst().first) {
-        case (4, "run"):
-            guard let app = pid_t(a[3]), app > 1 else { fail("bad process id") }
-            run(request: a[2], app: app)
-        case (2, "restore"):
-            // Only what a helper that died left behind; another app's control is not ours to end.
-            guard let s = try? String(contentsOfFile: statusFile, encoding: .utf8) else { return }
-            if [.holding, .protecting].contains(FanStatus(text: s)?.state) { RealFan().release() }
-            unlink(statusFile)
-        default: fail("usage: gamebridge-fan run FILE PID | restore")
+        switch CommandLine.arguments.dropFirst().first {
+        case "version": print(fanServiceVersion)
+        case "serve": serve()
+        case "release":
+            guard geteuid() == 0 else { fail("needs administrator rights") }
+            recover()
+        default: fail("usage: gamebridge-fan version | serve | release")
         }
     }
 
     static func fail(_ why: String) -> Never {
         FileHandle.standardError.write(Data("gamebridge-fan: \(why)\n".utf8))
-        exit(1)
+        exit(0)   // not a crash: launchd must not start it again
     }
 
-    static func run(request path: String, app: pid_t) {
-        // One helper at a time; the previous one may still be giving the fan back.
-        let lock = open("/var/run/gamebridge-fan.lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        var tries = 0
-        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
-            tries += 1
-            if lock < 0 || tries > 30 { fail("another GameBridge is controlling the fan") }
-            usleep(100_000)
-        }
-        for s in [SIGTERM, SIGINT, SIGHUP] { signal(s) { _ in ending = 1 } }
-        signal(SIGPIPE, SIG_IGN)
-
-        let keeper = FanKeeper(RealFan())
-        var last = clock()
-        while ending == 0, kill(app, 0) == 0 {
-            let now = clock()
-            let status = keeper.step(read(path), now: now, seconds: now - last)
-            last = now
-            write(status)
-            sleep(1)   // cut short by a signal
-        }
-        keeper.release()
-        unlink(statusFile)
+    static func recover() {
+        guard access(marker, F_OK) == 0 else { return }
+        RealFan().release()
+        unlink(marker)
     }
 
     static func clock() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 }
 
-    /// The file belongs to the user: a short plain file, never a link, or it is ignored.
-    static func read(_ path: String) -> FanRequest {
-        let f = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard f >= 0 else { return .auto }
-        defer { close(f) }
-        var info = stat()
-        guard fstat(f, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .auto }
-        var bytes = [UInt8](repeating: 0, count: 64)
-        let n = Darwin.read(f, &bytes, bytes.count)
-        return n > 0 ? FanRequest(text: String(decoding: bytes.prefix(n), as: UTF8.self)) : .auto
+    static func serve() {
+        for s in [SIGTERM, SIGINT, SIGHUP] { signal(s) { _ in ending = 1 } }
+        signal(SIGPIPE, SIG_IGN)
+        recover()
+        var list: UnsafeMutablePointer<Int32>?, count = 0
+        guard launch_activate_socket("fan", &list, &count) == 0, let listener = list?[0], count > 0 else { fail("only launchd can start this") }
+
+        var idle = clock()
+        while ending == 0, clock() - idle < 20 {
+            guard readable(listener, 1000) else { continue }
+            let client = accept(listener, nil, nil)
+            guard client >= 0 else { continue }
+            attend(client, listener)
+            close(client)
+            idle = clock()
+        }
     }
 
-    /// In a folder only administrators can write to; the app just reads it.
-    static func write(_ status: FanStatus) {
-        let next = statusFile + ".new"
-        let f = open(next, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o644)
-        guard f >= 0 else { return }
-        let text = Array(status.text.utf8)
-        _ = Darwin.write(f, text, text.count)
-        close(f)
-        rename(next, statusFile)
+    /// One app at a time, for as long as it stays connected.
+    static func attend(_ client: Int32, _ listener: Int32) {
+        _ = fcntl(client, F_SETFL, O_NONBLOCK)
+        let keeper = FanKeeper(RealFan())
+        var request = FanRequest.auto, line = [UInt8](), last = clock(), next = last
+        defer { keeper.release(); unlink(marker) }
+
+        while ending == 0 {
+            let now = clock()
+            if now >= next {
+                if request != .auto { close(open(marker, O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)) }
+                let status = keeper.step(request, now: now, seconds: now - last)
+                if status.state == .auto { unlink(marker) }
+                last = now; next = now + 1
+                guard send(status, to: client) else { return }
+            }
+            var polls = [pollfd(fd: client, events: Int16(POLLIN), revents: 0), pollfd(fd: listener, events: Int16(POLLIN), revents: 0)]
+            guard poll(&polls, 2, Int32(max(0, min(1, next - clock())) * 1000) + 1) > 0 else { continue }
+            if polls[1].revents != 0 {
+                let other = accept(listener, nil, nil)
+                if other >= 0 { _ = fcntl(other, F_SETFL, O_NONBLOCK); _ = send(FanStatus(state: .busy, level: 0), to: other); close(other) }
+            }
+            guard polls[0].revents != 0 else { continue }
+            var bytes = [UInt8](repeating: 0, count: 256)
+            let n = read(client, &bytes, bytes.count)
+            if n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR) { return }
+            for b in bytes.prefix(max(0, n)) {
+                if b != 0x0A { line.append(b); if line.count > 64 { return }; continue }   // not our app
+                let new = FanRequest(text: String(decoding: line, as: UTF8.self))
+                line = []
+                if new != request { request = new; next = 0 }
+            }
+        }
+    }
+
+    static func readable(_ fd: Int32, _ milliseconds: Int32) -> Bool {
+        var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return poll(&p, 1, milliseconds) > 0
+    }
+
+    /// A frozen app that stops reading does not matter: the fan keeps following the heat.
+    static func send(_ status: FanStatus, to fd: Int32) -> Bool {
+        let text = Array((status.text + "\n").utf8)
+        return write(fd, text, text.count) >= 0 || errno == EAGAIN || errno == EINTR
     }
 }
-
-nonisolated(unsafe) var ending: sig_atomic_t = 0

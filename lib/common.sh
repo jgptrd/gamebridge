@@ -1,11 +1,8 @@
 # shellcheck shell=bash
 # Shared settings and helpers, sourced by install.sh, uninstall.sh and tools/*.sh.
 # Written for the bash 3.2 that ships with macOS (no associative arrays, no mapfile).
-#
-# Derived from github.com/jgptrd/warframe-macos-wrapper (MIT), generalized to
-# wrap any Windows game.
 
-GW_VERSION="0.5.0"
+GW_VERSION="0.6.0"
 
 # --- Pinned upstream components ------------------------------------------------
 # Downloaded from Sikarugir's official GitHub releases at install time. They are

@@ -262,6 +262,7 @@ struct ContentView: View {
     private let commandsPage = "/commands"
     @State private var adding = false
     @State private var showTask = false
+    @State private var askingFan = false
     private let tick = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -279,7 +280,16 @@ struct ContentView: View {
         .navigationTitle("GameBridge")
         .toolbarBackground(Theme.background, for: .windowToolbar)
         .frame(minWidth: 740, minHeight: 500)
-        .onAppear { library.reload(); selectFirstIfNeeded() }
+        .onAppear {
+            library.reload(); selectFirstIfNeeded()
+            // Once; after that the fan controls themselves ask when they are first used.
+            let fan = FanController.shared, seen = "fanPermissionSeen"
+            if Monitor.shared.hasFan, fan.permission == .old || (fan.permission == .missing && !UserDefaults.standard.bool(forKey: seen)) {
+                UserDefaults.standard.set(true, forKey: seen)
+                askingFan = true
+            }
+        }
+        .sheet(isPresented: $askingFan) { FanPermissionSheet(fan: .shared) { askingFan = false } }
         .onChange(of: library.games) { selectFirstIfNeeded() }
         .onChange(of: selection) { if selection != commandsPage { commandsGame = selection } }
         .onReceive(tick) { _ in Task { await library.refreshRunning() } }
@@ -1002,6 +1012,18 @@ struct InfoSheet: View {
 
 // MARK: - App
 
+/// In the GameBridge menu: the fan permission can be given or taken back there.
+struct FanMenu: View {
+    @ObservedObject var fan: FanController
+    var body: some View {
+        if fan.permission != .missing {
+            Button(t("Quitar el permiso del ventilador…", "Remove Fan Permission…")) { Task { await fan.revoke() } }.disabled(fan.asking)
+        } else if Monitor.shared.hasFan {
+            Button(t("Permitir controlar el ventilador…", "Allow Fan Control…")) { Task { await fan.grant() } }.disabled(fan.asking)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closing the window must not take the counter, or the chosen fan speed, away from an open game.
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool {
@@ -1015,5 +1037,6 @@ struct GameBridgeApp: App {
     var body: some Scene {
         Window("GameBridge", id: "main") { ContentView() }
             .defaultSize(width: 880, height: 820)
+            .commands { SwiftUI.CommandGroup(after: .appInfo) { FanMenu(fan: .shared) } }
     }
 }

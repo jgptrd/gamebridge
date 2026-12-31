@@ -24,7 +24,7 @@ swiftc -O -parse-as-library \
   "$ROOT/app/GameBridge.swift" "$ROOT/app/Monitor.swift" "$ROOT/app/Style.swift" \
   "$ROOT/app/Commands.swift" "$ROOT/app/SMC.swift" "$ROOT/app/Fan.swift" "$ROOT/app/FanControl.swift"
 
-# The only part that runs as administrator, and only while a fan mode is chosen.
+# The only part that runs as administrator, once tools/fan.sh installs it.
 swiftc -O -parse-as-library \
   -target "arm64-apple-macosx${MACOS_MIN%.*}.0" \
   -o "$APP/Contents/Helpers/gamebridge-fan" \

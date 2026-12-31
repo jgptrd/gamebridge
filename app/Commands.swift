@@ -150,6 +150,17 @@ struct CommandContext {
                             pieces: words("tools/hud.sh", "off")),
                 ]),
             ]),
+            CommandGroup(title: t("El Mac se calienta", "The Mac gets hot"), commands: [
+                TerminalCommand(id: "fan", title: t("Permiso para controlar el ventilador", "Permission to control the fan"), variants: [
+                    Variant(label: t("Ver", "Show"), detail: t("Dice si GameBridge puede controlarlo.", "Tells whether GameBridge can control it."),
+                            pieces: [.script("tools/fan.sh"), .word("status")]),
+                    Variant(label: t("Dar", "Allow"), detail: t("Se da una sola vez. Luego se controla desde la app.",
+                                                                "Given only once. Then it is controlled from the app."),
+                            password: true, pieces: [.script("tools/fan.sh"), .word("allow")]),
+                    Variant(label: t("Quitar", "Remove"), detail: t("macOS vuelve a llevar el ventilador.", "macOS controls the fan again."),
+                            password: true, pieces: [.script("tools/fan.sh"), .word("remove")]),
+                ]),
+            ]),
             CommandGroup(title: t("Internet y conexiones", "Internet and connections"), commands: [
                 TerminalCommand(id: "net", title: t("Ver qué reglas hay puestas", "See which rules are in place"), variants: [
                     Variant(detail: t("Firewall de macOS y bloqueo de internet.", "macOS firewall and internet block."),
@@ -220,7 +231,7 @@ struct CommandContext {
     }
 
     static let scripts = ["install.sh", "uninstall.sh"] + ["status", "game-log", "set-exe", "vcredist", "renderer", "perf",
-                                                           "hud", "firewall", "wine-cmd", "icon"].map { "tools/\($0).sh" }
+                                                           "hud", "fan", "firewall", "wine-cmd", "icon"].map { "tools/\($0).sh" }
 
     private var logFile: Piece {
         let file = (game ?? "GameBridge") + t(" rendimiento.txt", " performance.txt")

@@ -2,8 +2,6 @@
 # GameBridge — Windows games bridge for macOS: builds <Name>.app from Sikarugir's
 # template and a CrossOver-based Wine engine, then puts a game inside it,
 # either by copying an already-installed game folder or by running its installer.
-#
-# Derived from github.com/jgptrd/warframe-macos-wrapper (MIT).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

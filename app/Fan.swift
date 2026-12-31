@@ -1,9 +1,16 @@
 // GameBridge — fan control: what can be asked for and how the speed is decided.
-// Shared by the app and its helper; nothing here touches the hardware.
+// Shared by the app and its fan service; nothing here touches the hardware.
 
 import Foundation
 
-/// What the user wants. The app writes it as text and the helper reads it back.
+/// The installed service and the app must agree on this; raised only when the service has
+/// to be replaced, since that asks for the password again.
+let fanServiceVersion = 1
+let fanServiceName = "com.jgptrd.gamebridge.fan"
+let fanServicePath = "/Library/PrivilegedHelperTools/" + fanServiceName
+let fanSocketPath = "/var/run/" + fanServiceName + ".sock"
+
+/// What the user wants: one line of text from the app to the service.
 enum FanRequest: Equatable {
     case auto
     /// Fixed speed, in RPM of the first fan.
@@ -36,7 +43,7 @@ enum FanRequest: Equatable {
     }
 }
 
-/// What the helper is doing, for the app to show.
+/// What the service is doing, for the app to show.
 struct FanStatus: Equatable {
     enum State: String {
         case auto, holding
@@ -46,6 +53,8 @@ struct FanStatus: Equatable {
         case conflict
         /// The fan or the temperatures do not answer.
         case failed
+        /// Another copy of GameBridge is using the service.
+        case busy
     }
     var state: State
     /// 0 is the slowest speed the hardware allows and 1 the fastest.
@@ -127,7 +136,7 @@ struct FanSwitch {
     }
 }
 
-/// The fan as the helper sees it; tests use a simulated one.
+/// The fan as the service sees it; tests use a simulated one.
 protocol FanHardware {
     var fans: [ClosedRange<Double>] { get }
     var temperature: Double? { get }
