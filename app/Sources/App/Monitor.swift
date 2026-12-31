@@ -231,8 +231,9 @@ struct HeatPoint: Identifiable {
     @Published private(set) var fanIsManual = false
     /// The last hour, one point every five seconds.
     private(set) var history: [HeatPoint] = []
-    /// Game opened from here with the counter on, until it closes.
+    /// Game opened from here with the counter or the overlay on, until it closes.
     @Published private(set) var game: String?
+    private var counter = false
 
     let hasFan: Bool
     let hasFrames: Bool
@@ -260,7 +261,7 @@ struct HeatPoint: Identifiable {
         fanRange = sampler.smc.fanRange
         hasFrames = sampler.screen.works
         // A game that was left open with its counter keeps it.
-        if let g = d.string(forKey: "panelGame") { begin(g) }
+        if let g = d.string(forKey: "panelGame") { begin(g, counter: d.object(forKey: "panelCounter") as? Bool ?? true) }
     }
 
     private func save() {
@@ -282,20 +283,22 @@ struct HeatPoint: Identifiable {
 
     // MARK: Session
 
-    func begin(_ id: String) {
+    func begin(_ id: String, counter: Bool) {
         end()
         game = id
+        self.counter = counter
         started = Date()
         UserDefaults.standard.set(id, forKey: "panelGame")
+        UserDefaults.standard.set(counter, forKey: "panelCounter")
         // Without this macOS slows the app down while the game is in front.
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
-                                                         reason: "On-screen counter")
+                                                         reason: "Counter and overlay over the game")
         updateTimer()
     }
 
     func end() {
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
-        activity = nil; seenRunning = false; game = nil
+        activity = nil; seenRunning = false; game = nil; counter = false
         UserDefaults.standard.removeObject(forKey: "panelGame")
         panel?.orderOut(nil)
         updateTimer()
@@ -318,7 +321,7 @@ struct HeatPoint: Identifiable {
         ticks += 1
         if game != nil, ticks % 3 == 0 { Task { await checkRunning() } }
         // Behind a game without the counter, only the temperature history is needed.
-        let quiet = game == nil && !NSApp.occlusionState.contains(.visible)
+        let quiet = !counter && !NSApp.occlusionState.contains(.visible)
         guard !sampling, !quiet || (gameRunning && ticks % 5 == 0) else { return }
         sampling = true
         let pid = Self.gameInFront()
@@ -368,7 +371,7 @@ struct HeatPoint: Identifiable {
     }
 
     /// The game's biggest window, in AppKit coordinates.
-    private static func windowFrame(of pid: pid_t) -> NSRect? {
+    static func windowFrame(of pid: pid_t) -> NSRect? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let frames = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid }
             .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
@@ -378,7 +381,7 @@ struct HeatPoint: Identifiable {
     }
 
     private func refreshPanel() {
-        guard game != nil, !visible.isEmpty, let pid = Self.gameInFront(), let area = Self.windowFrame(of: pid) else {
+        guard counter, !visible.isEmpty, let pid = Self.gameInFront(), let area = Self.windowFrame(of: pid) else {
             panel?.orderOut(nil)
             return
         }

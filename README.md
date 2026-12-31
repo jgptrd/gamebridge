@@ -23,6 +23,8 @@ Add a game, press Play. No terminal, no virtual machine, no Windows license.
 - **Graphics that fit the game.** Switch between DXMT, D3DMetal and DXVK with one click.
 - **See how it runs.** Choose what to show over the game: FPS, temperatures, CPU, GPU,
   memory, fan and power.
+- **An overlay for your notes.** Press Shift + Tab in the game to write notes, check
+  temperatures and change the fan, then go back to playing.
 - **Keep your Mac cool.** Let macOS run the fan, hold a temperature, or set the speed
   yourself. You give permission only once.
 - **You decide what goes online.** Allow or block the internet for each game.

@@ -34,6 +34,21 @@ a preview, the position and the size. FPS counts the frames that reach the scree
 not go above your display's refresh rate. If you open the game from Finder or the Dock you get
 macOS's own counter (Metal HUD) instead.
 
+## In-game overlay
+
+**Shift + Tab** opens it over the game, and the same keys, Esc or a click outside go back. Each
+game has its own notes, which save themselves; you can also read them from the game's page.
+**Set up…** changes the shortcut, what it shows and how dark the background is.
+
+- GameBridge must be open while you play. The shortcut works only with one of your games in
+  front, so other apps keep it.
+- While the overlay is open the game is not the active app, so that it lets go of the mouse.
+  Many games pause or mute themselves then, but an online game goes on.
+- It may not appear over a game that takes over the whole display (exclusive full screen).
+  Use windowed or borderless there.
+- Notes are text files in `~/Library/Application Support/GameBridge/notes`. Uninstalling a
+  game does not delete them.
+
 ## Fan control
 
 | Mode | What it does |

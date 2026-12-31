@@ -149,6 +149,19 @@ struct Game: Identifiable, Equatable {
     var hud: Bool
 }
 
+extension NSImage {
+    /// Read from the bundle: NSWorkspace keeps showing the old icon after a change.
+    static func gameIcon(_ app: URL) -> NSImage {
+        let plist = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        if var name = plist?["CFBundleIconFile"] as? String {
+            if !name.hasSuffix(".icns") { name += ".icns" }
+            if let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Resources/" + name)),
+               let image = NSImage(data: data) { return image }
+        }
+        return NSWorkspace.shared.icon(forFile: app.path)
+    }
+}
+
 @MainActor final class Library: ObservableObject {
     @Published var games: [Game] = []
     private(set) var loaded = false
@@ -168,20 +181,9 @@ struct Game: Identifiable, Equatable {
         }
         .sorted { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
         loaded = true
-        for g in games { icons[g.id] = Self.icon(of: g.url) }
+        for g in games { icons[g.id] = .gameIcon(g.url) }
         Task { await refreshSizes() }
         Task { await refreshRunning() }
-    }
-
-    /// Read from the bundle: NSWorkspace keeps showing the old icon after a change.
-    private static func icon(of app: URL) -> NSImage {
-        let plist = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
-        if var name = plist?["CFBundleIconFile"] as? String {
-            if !name.hasSuffix(".icns") { name += ".icns" }
-            if let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Resources/" + name)),
-               let image = NSImage(data: data) { return image }
-        }
-        return NSWorkspace.shared.icon(forFile: app.path)
     }
 
     private func refreshSizes() async {
@@ -394,6 +396,7 @@ struct GamePage: View {
     let game: Game
     @ObservedObject var library: Library
     @ObservedObject private var monitor = Monitor.shared
+    @ObservedObject private var overlay = Overlay.shared
     let openCommands: () -> Void
     let runTask: (String, String, [String], ((Bool) -> Void)?) -> Void
 
@@ -404,6 +407,8 @@ struct GamePage: View {
     @State private var confirmRules = false
     @State private var network: NetworkState?
     @State private var choosingMetrics = false
+    @State private var settingOverlay = false
+    @State private var showingNotes = false
     @State private var info: Message?
     @State private var failure: Message?
 
@@ -463,6 +468,8 @@ struct GamePage: View {
         }
         .sheet(item: $info) { InfoSheet(message: $0) { info = nil } }
         .sheet(isPresented: $choosingMetrics) { CounterSheet(monitor: monitor, icon: library.icons[game.id]) { choosingMetrics = false } }
+        .sheet(isPresented: $settingOverlay) { OverlaySheet(overlay: overlay, game: game.id) { settingOverlay = false } }
+        .sheet(isPresented: $showingNotes) { NotesSheet(game: game.id) { showingNotes = false } }
         .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") {}
         } message: { Text(failure?.text ?? "") }
@@ -529,6 +536,15 @@ struct GamePage: View {
                                               "FPS, temperatures and fan over the game.")) {
                 if hud { Button(t("Elegir datos…", "Choose data…")) { choosingMetrics = true } }
                 Toggle(t("Contador de FPS", "FPS counter"), isOn: Binding(get: { hud }, set: setHud)).labelsHidden()
+            }
+            RowDivider()
+            Row(title: t("Overlay del juego", "In-game overlay"),
+                detail: overlay.enabled ? t("\(overlay.shortcut.label) abre tus notas y el estado del Mac sin salir del juego.",
+                                            "\(overlay.shortcut.label) opens your notes and the Mac's status without leaving the game.")
+                                        : t("Notas y estado del Mac sin salir del juego.", "Notes and the Mac's status without leaving the game.")) {
+                Button(t("Notas", "Notes")) { showingNotes = true }
+                if overlay.enabled { Button(t("Configurar…", "Set up…")) { settingOverlay = true } }
+                Toggle(t("Overlay del juego", "In-game overlay"), isOn: $overlay.enabled).labelsHidden()
             }
         }
     }
@@ -695,14 +711,19 @@ struct GamePage: View {
 
     func play() {
         guard !isRunning else { NSWorkspace.shared.open(game.url); return }
-        guard hud, !monitor.visible.isEmpty else { launch([:]); return }
+        guard hud, !monitor.visible.isEmpty else {
+            // Keeps the app awake, and open without its window, for the shortcut.
+            if overlay.enabled { monitor.begin(game.id, counter: false) }
+            launch([:])
+            return
+        }
         launching = true
         Task {
             // If the hook cannot be added, macOS's own counter shows instead of the panel.
             let hook = await capture(scriptProcess("tools/hud.sh", ["hook", "--name", game.id]))
             launching = false
+            if hook.code == 0 || overlay.enabled { monitor.begin(game.id, counter: hook.code == 0) }
             guard hook.code == 0 else { launch([:]); return }
-            monitor.begin(game.id)
             launch(monitor.environment)
         }
     }
@@ -1041,7 +1062,15 @@ struct FanMenu: View {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Closing the window must not take the counter, or the chosen fan speed, away from an open game.
+    func applicationDidFinishLaunching(_ n: Notification) { MainActor.assumeIsolated { Overlay.shared.start() } }
+    func applicationWillTerminate(_ n: Notification) { MainActor.assumeIsolated { Overlay.shared.hide(returning: false); NotesStore.saveAll() } }
+
+    /// The overlay may ask macOS to open the app only to bring it forward: no window then.
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        MainActor.assumeIsolated { Overlay.shared.game == nil }
+    }
+
+    /// Closing the window must not take the counter, the overlay or the chosen fan speed away from an open game.
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool {
         MainActor.assumeIsolated { Monitor.shared.game == nil && !FanController.shared.active }
     }

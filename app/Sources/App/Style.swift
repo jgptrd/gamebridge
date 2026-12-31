@@ -279,10 +279,12 @@ struct Gauge: View {
 /// Live readings, their history and, on Macs with a fan, its control.
 struct MacStatus: View {
     @ObservedObject var monitor: Monitor
+    var title: String? = t("Tu Mac ahora", "Your Mac now")
+    var controlsFan = true
     @AppStorage("chartMinutes") private var minutes = 10
 
     var body: some View {
-        Card(title: t("Tu Mac ahora", "Your Mac now")) {
+        Card(title: title) {
             HStack(alignment: .top, spacing: 20) {
                 gauge("CPU", use: .cpuUse, temperature: .cpuTemp)
                 gauge("GPU", use: .gpuUse, temperature: .gpuTemp)
@@ -292,7 +294,7 @@ struct MacStatus: View {
             .padding(14)
             RowDivider()
             chart.padding(14)
-            if monitor.hasFan {
+            if monitor.hasFan, controlsFan {
                 RowDivider()
                 FanSection(monitor: monitor, fan: .shared)
             }
