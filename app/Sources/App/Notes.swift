@@ -1,5 +1,5 @@
-// GameBridge — notes for each game: plain text files that save themselves. The same view
-// is used in the app and over the game.
+// GameBridge — notes for each game: text files that save themselves. The same view is
+// used in the app and over the game, and a pinned note stays in sight while playing.
 // They are outside the game's app, so uninstalling the game does not take them away.
 
 import SwiftUI
@@ -12,10 +12,10 @@ struct Note: Identifiable, Equatable {
 
     /// The first line that says something, as in Apple's Notes.
     var title: String {
-        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
-            ?? t("Nota nueva", "New note")
+        NoteText.plain(text).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? t("Nota nueva", "New note")
     }
-    var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
+    /// An empty list still counts as nothing written.
+    var isBlank: Bool { NoteText.plain(text).allSatisfy { $0.allSatisfy(\.isWhitespace) } }
 }
 
 @MainActor final class NotesStore: ObservableObject {
@@ -39,10 +39,27 @@ struct Note: Identifiable, Equatable {
     @Published private(set) var notes: [Note] = []
     @Published var selection: String?
     @Published private(set) var problem: String?
+    /// Notes that stay over the game, in the order they were pinned.
+    @Published private(set) var pinned: [String] = []
     private var unsaved: Set<String> = []
     private var saving: Task<Void, Never>?
 
     init(folder: URL) { self.folder = folder; reload() }
+
+    private var pinFile: URL { folder.appendingPathComponent("pinned.json") }
+
+    var onScreen: [Note] { pinned.compactMap { id in notes.first { $0.id == id } }.filter { !$0.isBlank } }
+
+    func togglePin(_ id: String) { setPins(pinned.contains(id) ? pinned.filter { $0 != id } : pinned + [id]) }
+    func unpinAll() { setPins([]) }
+
+    private func setPins(_ ids: [String]) {
+        pinned = ids
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(ids).write(to: pinFile, options: .atomic)
+        } catch { problem = t("No se pudo guardar: ", "Could not save: ") + error.localizedDescription }
+    }
 
     private func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".txt") }
 
@@ -56,6 +73,7 @@ struct Note: Identifiable, Equatable {
             return Note(id: url.deletingPathExtension().lastPathComponent, text: text, modified: date ?? .distantPast)
         }
         .sorted { $0.modified > $1.modified }
+        pinned = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: pinFile))) ?? []
         if !notes.contains(where: { $0.id == selection }) { selection = notes.first?.id }
     }
 
@@ -111,6 +129,7 @@ struct Note: Identifiable, Equatable {
         }
         unsaved.remove(id)
         notes.remove(at: i)
+        if pinned.contains(id) { togglePin(id) }
         if selection == id { selection = notes.isEmpty ? nil : notes[min(i, notes.count - 1)].id }
         if notes.isEmpty { add() }
     }
@@ -118,7 +137,7 @@ struct Note: Identifiable, Equatable {
 
 struct NotesView: View {
     @ObservedObject var store: NotesStore
-    @FocusState private var writing: Bool
+    @StateObject private var format = NoteFormat()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -127,7 +146,6 @@ struct NotesView: View {
             editor
         }
         .onAppear { store.open() }
-        .task { try? await Task.sleep(for: .milliseconds(80)); writing = true }   // once the editor is there
         .onDisappear { store.save() }
     }
 
@@ -136,7 +154,7 @@ struct NotesView: View {
             HStack {
                 SectionTitle(t("Notas", "Notes"))
                 Spacer()
-                Button { store.add(); writing = true } label: { Image(systemName: "square.and.pencil") }
+                Button { store.add(); format.focus() } label: { Image(systemName: "square.and.pencil") }
                     .help(t("Nota nueva", "New note")).accessibilityLabel(t("Nota nueva", "New note"))
             }
             .padding(10)
@@ -144,9 +162,15 @@ struct NotesView: View {
                 VStack(spacing: 2) {
                     ForEach(store.notes) { note in
                         let on = note.id == store.selection
-                        Button { store.selection = note.id; writing = true } label: {
+                        Button { store.selection = note.id; format.focus() } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(note.title).font(.system(size: 12, weight: on ? .semibold : .medium)).lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Text(note.title).font(.system(size: 12, weight: on ? .semibold : .medium)).lineLimit(1)
+                                    if store.pinned.contains(note.id) {
+                                        Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.tint)
+                                            .accessibilityLabel(t("Fija", "Pinned"))
+                                    }
+                                }
                                 Text(note.modified, format: .dateTime.day().month().hour().minute())
                                     .font(.system(size: 10)).foregroundStyle(.secondary)
                             }
@@ -168,15 +192,13 @@ struct NotesView: View {
     @ViewBuilder private var editor: some View {
         if let note = store.notes.first(where: { $0.id == store.selection }) {
             VStack(spacing: 0) {
-                // Read from the store each time: a copy taken here would be old for the next key.
-                TextEditor(text: Binding(get: { store.text(note.id) }, set: { store.edit(note.id, $0) }))
-                    .font(.system(size: 14)).lineSpacing(3)
-                    .scrollContentBackground(.hidden).scrollIndicators(.never)
-                    .focused($writing)
+                tools(note).padding(.horizontal, 8).padding(.vertical, 7)
+                Rectangle().fill(Theme.border).frame(height: 1)
+                NoteEditor(store: store, id: note.id, format: format)
                     .overlay(alignment: .topLeading) {
                         if note.text.isEmpty {
                             Text(t("Misiones, códigos, builds…", "Quests, codes, builds…"))
-                                .font(.system(size: 14)).foregroundStyle(.tertiary).padding(.leading, 5).allowsHitTesting(false)
+                                .font(.system(size: 14)).foregroundStyle(.tertiary).allowsHitTesting(false)
                         }
                     }
                     .id(note.id)   // each note with its own undo history
@@ -186,13 +208,50 @@ struct NotesView: View {
                         .font(.system(size: 11)).foregroundStyle(store.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.critical))
                         .lineLimit(2)
                     Spacer()
-                    Button(t("A la Papelera", "Move to Trash"), role: .destructive) { store.remove(note.id); writing = true }
+                    Button(t("A la Papelera", "Move to Trash"), role: .destructive) { store.remove(note.id); format.focus() }
                         .disabled(note.isBlank && store.notes.count == 1)
                 }
                 .buttonStyle(WellButtonStyle())
                 .padding(10)
             }
         } else { Color.clear }
+    }
+
+    private func tools(_ note: Note) -> some View {
+        let now = format.state, pinned = store.pinned.contains(note.id)
+        return HStack(spacing: 2) {
+            tool("textformat.size", t("Título", "Title"), "⇧⌘H", now.kind == .heading) { format.toggle(.heading) }
+            tool("bold", t("Negrita", "Bold"), "⌘B", now.bold) { format.toggle(.noteBold) }
+            tool("italic", t("Cursiva", "Italic"), "⌘I", now.italic) { format.toggle(.noteItalic) }
+            tool("strikethrough", t("Tachado", "Strikethrough"), "⇧⌘X", now.strike) { format.toggle(.noteStrike) }
+            Rectangle().fill(Theme.border).frame(width: 1, height: 16).padding(.horizontal, 4)
+            tool("list.bullet", t("Lista", "List"), "", now.kind == .bullet) { format.toggle(.bullet) }
+            tool("checklist", t("Lista de tareas", "Checklist"), "⇧⌘L", now.kind == .todo || now.kind == .done) { format.toggle(.todo) }
+            Spacer(minLength: 6)
+            Button { store.togglePin(note.id); format.focus() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: pinned ? "pin.fill" : "pin").font(.system(size: 11))
+                    Text(pinned ? t("Fija", "Pinned") : t("Fijar", "Pin"))
+                }
+                .foregroundStyle(pinned ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            }
+            .buttonStyle(WellButtonStyle())
+            .help(t("La deja a la vista mientras juegas", "Keeps it in sight while you play"))
+            .accessibilityAddTraits(pinned ? .isSelected : [])
+        }
+    }
+
+    private func tool(_ symbol: String, _ name: String, _ keys: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .frame(width: 30, height: 26)
+                .background(on ? AnyShapeStyle(.tint.opacity(0.16)) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(keys.isEmpty ? name : name + "  " + keys)
+        .accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

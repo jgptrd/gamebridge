@@ -233,7 +233,10 @@ struct HeatPoint: Identifiable {
     private(set) var history: [HeatPoint] = []
     /// Game opened from here with the counter or the overlay on, until it closes.
     @Published private(set) var game: String?
-    private var counter = false
+    /// Whether this app draws the counter over that game.
+    @Published private(set) var counter = false
+    /// macOS draws its own over that game instead; two at once are never shown.
+    private(set) var native = false
 
     let hasFan: Bool
     let hasFrames: Bool
@@ -261,7 +264,9 @@ struct HeatPoint: Identifiable {
         fanRange = sampler.smc.fanRange
         hasFrames = sampler.screen.works
         // A game that was left open with its counter keeps it.
-        if let g = d.string(forKey: "panelGame") { begin(g, counter: d.object(forKey: "panelCounter") as? Bool ?? true) }
+        if let g = d.string(forKey: "panelGame") {
+            begin(g, counter: d.object(forKey: "panelCounter") as? Bool ?? true, native: d.bool(forKey: "panelNative"))
+        }
     }
 
     private func save() {
@@ -283,13 +288,15 @@ struct HeatPoint: Identifiable {
 
     // MARK: Session
 
-    func begin(_ id: String, counter: Bool) {
+    func begin(_ id: String, counter: Bool, native: Bool = false) {
         end()
         game = id
         self.counter = counter
+        self.native = native
         started = Date()
         UserDefaults.standard.set(id, forKey: "panelGame")
         UserDefaults.standard.set(counter, forKey: "panelCounter")
+        UserDefaults.standard.set(native, forKey: "panelNative")
         // Without this macOS slows the app down while the game is in front.
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                          reason: "Counter and overlay over the game")
@@ -298,10 +305,18 @@ struct HeatPoint: Identifiable {
 
     func end() {
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
-        activity = nil; seenRunning = false; game = nil; counter = false
+        activity = nil; seenRunning = false; game = nil; counter = false; native = false
         UserDefaults.standard.removeObject(forKey: "panelGame")
         panel?.orderOut(nil)
         updateTimer()
+    }
+
+    /// On or off without closing the game. Nothing happens if it is not open.
+    func setCounter(_ on: Bool, for id: String) {
+        guard game == id, !native, counter != on else { return }
+        counter = on
+        UserDefaults.standard.set(on, forKey: "panelCounter")
+        refreshPanel()
     }
 
     /// The app's window shows live values too.
@@ -363,8 +378,10 @@ struct HeatPoint: Identifiable {
 
     // MARK: Panel
 
-    /// Wine shows every Windows program to macOS as "Something.exe".
+    /// Wine shows every Windows program to macOS as "Something.exe". With the overlay open, the
+    /// game is the one behind it.
     private static func gameInFront() -> pid_t? {
+        if Overlay.shared.game != nil { return Overlay.shared.target?.pid }
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.localizedName?.lowercased().hasSuffix(".exe") == true else { return nil }
         return app.processIdentifier
@@ -380,23 +397,31 @@ struct HeatPoint: Identifiable {
         return NSRect(x: r.minX, y: main.frame.height - r.maxY, width: r.width, height: r.height)
     }
 
-    private func refreshPanel() {
+    var counterFrame: NSRect? { panel.flatMap { $0.isVisible ? $0.frame : nil } }
+
+    /// The part of the game's window where panels can go: a windowed game has a title bar.
+    static func usable(_ area: NSRect) -> NSRect {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: area.midX, y: area.midY)) }
+        var inner = area.insetBy(dx: 12, dy: 8)
+        if let screen, area.height < screen.frame.height { inner.size.height -= 28 }
+        return inner
+    }
+
+    func refreshPanel() {
         guard counter, !visible.isEmpty, let pid = Self.gameInFront(), let area = Self.windowFrame(of: pid) else {
             panel?.orderOut(nil)
             return
         }
-        let panel = self.panel ?? makePanel()
+        let panel = self.panel ?? Self.panel(NSHostingView(rootView: LivePanel(monitor: self)))
         self.panel = panel
         guard let size = panel.contentView?.fittingSize else { return }
-        // A windowed game has a title bar; stay below it.
-        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: area.midX, y: area.midY)) }
-        var inner = area.insetBy(dx: 12, dy: 8)
-        if let screen, area.height < screen.frame.height { inner.size.height -= 28 }
-        panel.setFrame(NSRect(origin: spot.origin(size, in: inner), size: size), display: true)
+        panel.level = Overlay.shared.levelForPanels
+        panel.setFrame(NSRect(origin: spot.origin(size, in: Self.usable(area)), size: size), display: true)
         panel.orderFrontRegardless()
     }
 
-    private func makePanel() -> NSPanel {
+    /// A window over the game that never takes the mouse or the keyboard.
+    static func panel(_ content: NSView) -> NSPanel {
         let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .screenSaver   // full-screen Wine games sit above normal floating windows
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -406,7 +431,7 @@ struct HeatPoint: Identifiable {
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = false
-        p.contentView = NSHostingView(rootView: LivePanel(monitor: self))
+        p.contentView = content
         return p
     }
 }
@@ -475,7 +500,7 @@ struct CounterPreview: View {
         GeometryReader { g in
             let values = monitor.values.merging(Self.examples) { live, _ in live }
             ZStack {
-                backdrop(g.size)
+                GameBackdrop(art: art, size: g.size)
                 ForEach(Spot.allCases) { spot in
                     Button { monitor.spot = spot } label: {
                         Circle().fill(.white.opacity(0.55)).frame(width: 7, height: 7)
@@ -503,8 +528,13 @@ struct CounterPreview: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(t("Vista previa del contador: ", "Counter preview: ") + monitor.spot.name)
     }
+}
 
-    private func backdrop(_ size: CGSize) -> some View {
+/// A stand-in for a game, with the colors of its icon.
+struct GameBackdrop: View {
+    let art: CGImage?
+    let size: CGSize
+    var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.16, green: 0.22, blue: 0.36), Color(red: 0.26, green: 0.16, blue: 0.33)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)

@@ -32,13 +32,17 @@ The change applies the next time the game opens.
 It appears when you open the game from GameBridge, which must stay open. **Choose data…** has
 a preview, the position and the size. FPS counts the frames that reach the screen, so it does
 not go above your display's refresh rate. If you open the game from Finder or the Dock you get
-macOS's own counter (Metal HUD) instead.
+macOS's own counter (Metal HUD) instead. You can also turn it on or off and move it during the
+game, from the overlay.
 
 ## In-game overlay
 
-**Shift + Tab** opens it over the game, and the same keys, Esc or a click outside go back. Each
-game has its own notes, which save themselves; you can also read them from the game's page.
-**Set up…** changes the shortcut, what it shows and how dark the background is.
+**Shift + Tab** opens it over the game, and the same keys, Esc or a click outside go back. It has
+your notes, the Mac's temperatures, the fan and the FPS counter: what it shows, where and how
+big. **Set up…**, on the game's page, has the same controls with a preview, and also changes the
+shortcut and how dark the background is.
+
+![Setting up the overlay](img/gamebridge-overlay-setup.png)
 
 - GameBridge must be open while you play. The shortcut works only with one of your games in
   front, so other apps keep it.
@@ -46,8 +50,27 @@ game has its own notes, which save themselves; you can also read them from the g
   Many games pause or mute themselves then, but an online game goes on.
 - It may not appear over a game that takes over the whole display (exclusive full screen).
   Use windowed or borderless there.
-- Notes are text files in `~/Library/Application Support/GameBridge/notes`. Uninstalling a
-  game does not delete them.
+
+## Notes
+
+Each game has its own. They save themselves as you write and are there the next time you play;
+you can also open them from the game's page.
+
+| Format | Keys |
+|---|---|
+| Title | ⇧⌘H |
+| Bold, italic, strikethrough | ⌘B, ⌘I, ⇧⌘X |
+| List | `-` and a space |
+| Checklist | ⇧⌘L, or `[]` and a space |
+
+**Pin** keeps a note over the game while you play, like the FPS counter. You can pin several, and
+choose their position, size and background. Clicks go through them to the game; to tick
+something off, open the overlay.
+
+![A pinned note and the FPS counter, here over a sample scene](img/gamebridge-pinned.png)
+
+Notes are text files in `~/Library/Application Support/GameBridge/notes`. Uninstalling a game
+does not delete them.
 
 ## Fan control
 

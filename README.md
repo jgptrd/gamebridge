@@ -23,12 +23,16 @@ Add a game, press Play. No terminal, no virtual machine, no Windows license.
 - **Graphics that fit the game.** Switch between DXMT, D3DMetal and DXVK with one click.
 - **See how it runs.** Choose what to show over the game: FPS, temperatures, CPU, GPU,
   memory, fan and power.
-- **An overlay for your notes.** Press Shift + Tab in the game to write notes, check
-  temperatures and change the fan, then go back to playing.
+- **An overlay with your notes.** Press Shift + Tab in the game to write with titles, bold
+  and checklists, move the FPS counter or change the fan, then go back to playing.
+- **Notes that stay in sight.** Pin one and it stays over the game while you play. Notes
+  save themselves, and each game keeps its own.
 - **Keep your Mac cool.** Let macOS run the fan, hold a temperature, or set the speed
   yourself. You give permission only once.
 - **You decide what goes online.** Allow or block the internet for each game.
 - **Private and open.** No accounts and no tracking, and the code is here to read.
+
+![The overlay, here over a sample scene: notes, temperatures, fan and FPS counter](docs/img/gamebridge-overlay.png)
 
 ## Get started
 

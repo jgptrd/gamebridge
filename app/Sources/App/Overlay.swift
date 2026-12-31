@@ -101,6 +101,8 @@ final class OverlayPanel: NSPanel {
     @Published private(set) var icon: NSImage?
     /// The combination could not be taken the last time a game was in front.
     @Published private(set) var refused = false
+    /// The game came with macOS's own counter.
+    private(set) var nativeCounter = false
 
     private let hotKey = HotKey()
     private var registered: Shortcut?
@@ -121,7 +123,7 @@ final class OverlayPanel: NSPanel {
         HotKey.pressed = { Overlay.shared.toggle() }
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { Overlay.shared.refreshShortcut() }
+            MainActor.assumeIsolated { Overlay.shared.refreshShortcut(); PinnedNotes.shared.refresh() }
         }
         center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
@@ -129,6 +131,7 @@ final class OverlayPanel: NSPanel {
                 let o = Overlay.shared
                 if o.game != nil, pid == o.back?.processIdentifier { o.hide(returning: false) }
                 o.refreshShortcut()
+                PinnedNotes.shared.refresh()
             }
         }
         // Changing to another app closes it; the game is not brought back over that app.
@@ -136,6 +139,7 @@ final class OverlayPanel: NSPanel {
             MainActor.assumeIsolated { Overlay.shared.hide(returning: false) }
         }
         refreshShortcut()
+        PinnedNotes.shared.refresh()
     }
 
     private func save() {
@@ -190,6 +194,20 @@ final class OverlayPanel: NSPanel {
             .map { String(decoding: $0.dropFirst(name.count), as: UTF8.self) }
     }
 
+    /// The game to show things over: the one in front or, with the overlay open, the one behind it.
+    var target: (id: String, pid: pid_t)? {
+        if let game { return back.map { (game, $0.processIdentifier) } }
+        return Self.gameInFront().map { ($0.id, $0.app.processIdentifier) }
+    }
+
+    /// Full-screen Wine games sit above normal floating windows. The panels stay below the
+    /// overlay, so changes to them are seen while it is open.
+    var levelForPanels: NSWindow.Level {
+        game == nil ? .screenSaver : NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 2)
+    }
+
+    private func refreshPanels() { Monitor.shared.refreshPanel(); PinnedNotes.shared.refresh() }
+
     // MARK: Open and close
 
     func toggle() {
@@ -207,6 +225,7 @@ final class OverlayPanel: NSPanel {
         back = app
         since = app.flatMap { Self.started($0.processIdentifier) }
         icon = NSImage.gameIcon(Paths.appsDir.appendingPathComponent(id + ".app"))
+        nativeCounter = app != nil && (Monitor.shared.game == id ? Monitor.shared.native : Self.savedCounter(id))
         game = id
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -218,6 +237,7 @@ final class OverlayPanel: NSPanel {
         panel.makeKeyAndOrderFront(nil)
         fade(panel, to: 1)
         refreshShortcut()
+        refreshPanels()
         Task {
             // macOS may ignore an app that asks from behind; asking to be opened is not ignored.
             try? await Task.sleep(for: .milliseconds(120))
@@ -250,6 +270,30 @@ final class OverlayPanel: NSPanel {
             app.activate()
         }
         refreshShortcut()
+        refreshPanels()
+    }
+
+    // MARK: Counter
+
+    /// The game's setting, as Wine's launcher reads it.
+    private static func savedCounter(_ id: String) -> Bool {
+        let info = NSDictionary(contentsOf: Paths.appsDir.appendingPathComponent(id + ".app/Contents/Info.plist"))
+        return info?["METAL_HUD"].map { "\($0)" == "1" } ?? false
+    }
+
+    var counter: Bool { back == nil ? game.map(Self.savedCounter) ?? false : Monitor.shared.game == game && Monitor.shared.counter }
+
+    /// Now, and the next times the game is opened too.
+    func setCounter(_ on: Bool) {
+        guard let game else { return }
+        if back != nil {
+            // Opened from the Dock: the counter starts here.
+            if Monitor.shared.game != game { Monitor.shared.begin(game, counter: on) } else { Monitor.shared.setCounter(on, for: game) }
+        }
+        Task {
+            _ = await capture(scriptProcess("tools/hud.sh", [on ? "on" : "off", "--name", game]))
+            objectWillChange.send()
+        }
     }
 
     private func fade(_ panel: NSPanel, to alpha: Double) {
@@ -292,18 +336,31 @@ struct OverlayView: View {
                     if overlay.showsNotes {
                         Card { NotesView(store: .of(game)) }.frame(maxWidth: 640, maxHeight: 520)
                     }
-                    if overlay.showsMac {
-                        // Asking for the password here would leave its dialog behind the game.
-                        MacStatus(monitor: monitor, title: nil, controlsFan: fan.permission == .granted).frame(width: 490)
+                    ViewThatFits(in: .vertical) {
+                        side
+                        ScrollView { side }.scrollIndicators(.never)
                     }
+                    .frame(width: 490)
                 }
                 .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: overlay.showsNotes && overlay.showsMac ? 1146 : overlay.showsNotes ? 640 : 520)
+            .frame(maxWidth: overlay.showsNotes ? 1146 : 490)
             .padding(28)
         }
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
+    }
+
+    private var side: some View {
+        VStack(spacing: 16) {
+            if overlay.showsMac {
+                // Asking for the password here would leave its dialog behind the game.
+                MacStatus(monitor: monitor, title: nil, controlsFan: fan.permission == .granted)
+            }
+            OnScreenControls(monitor: monitor, look: .shared, store: .of(game),
+                             counter: Binding(get: { overlay.counter }, set: overlay.setCounter), native: overlay.nativeCounter)
+        }
+        .buttonStyle(WellButtonStyle()).toggleStyle(.switch)
     }
 
     private var bar: some View {
@@ -386,20 +443,55 @@ struct ShortcutRecorder: View {
 struct OverlaySheet: View {
     @ObservedObject var overlay: Overlay
     let game: String
+    @Binding var counter: Bool
     let close: () -> Void
     @State private var message: String?
+    @State private var art: CGImage?
+
+    init(overlay: Overlay, game: String, icon: NSImage?, counter: Binding<Bool>, close: @escaping () -> Void) {
+        self.overlay = overlay
+        self.game = game
+        _counter = counter
+        self.close = close
+        _art = State(initialValue: CounterPreview.blurred(icon))
+    }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(t("Overlay del juego", "In-game overlay")).font(.system(size: 17, weight: .semibold)).padding(.horizontal, 20)
+            ScrollView { settings.padding(.horizontal, 20) }
+                // On a small screen the options scroll and the buttons stay.
+                .frame(height: min(760, (NSScreen.main?.visibleFrame.height ?? 900) - 210))
+            HStack {
+                Button(t("Ver cómo queda", "See how it looks")) { overlay.preview(game) }.buttonStyle(WellButtonStyle())
+                Text(t("Se aplica a todos los juegos.", "Applies to all games.")).font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer()
+                Button(t("Listo", "Done"), action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+        }
+        .padding(.vertical, 20).frame(width: 560)
+        .background(Theme.background)
+        .onAppear { Monitor.shared.watch(true) }
+        .onDisappear { Monitor.shared.watch(false) }
+    }
+
+    private var settings: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(t("Overlay del juego", "In-game overlay")).font(.system(size: 17, weight: .semibold))
-            Card {
+            VStack(alignment: .leading, spacing: 7) {
+                OnScreenPreview(monitor: .shared, look: .shared, store: .of(game), counter: counter, art: art).frame(height: 220)
+                Text(t("Está ampliado: en la pantalla completa ocupa menos.", "Enlarged: on the full screen it takes up less space."))
+                    .font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 4)
+            }
+            OnScreenControls(monitor: .shared, look: .shared, store: .of(game), counter: $counter)
+            Card(title: t("Al abrirlo", "When it opens"),
+                 footer: t("GameBridge debe estar abierto mientras juegas.", "GameBridge must be open while you play.")) {
                 Row(title: t("Atajo", "Shortcut"),
                     detail: message ?? (overlay.refused ? t("La última vez no se pudo usar. Elige otro.", "It could not be used last time. Choose another.")
-                        : t("Abre y cierra el overlay. Solo funciona con un juego al frente.", "Opens and closes the overlay. It only works with a game in front."))) {
+                        : t("Solo funciona con un juego al frente.", "It only works with a game in front."))) {
                     ShortcutRecorder(overlay: overlay, message: $message)
                 }
-            }
-            Card(title: t("Qué muestra", "What it shows")) {
+                RowDivider()
                 Row(title: t("Notas", "Notes"), detail: t("Cada juego tiene las suyas.", "Each game has its own.")) {
                     Toggle(t("Notas", "Notes"), isOn: $overlay.showsNotes).labelsHidden()
                 }
@@ -414,17 +506,7 @@ struct OverlaySheet: View {
                                         Choice(value: 0.85, label: t("Oscuro", "Dark"))], selection: $overlay.dim)
                 }
             }
-            HStack {
-                Button(t("Ver cómo queda", "See how it looks")) { overlay.preview(game) }.buttonStyle(WellButtonStyle())
-                Spacer()
-                Button(t("Listo", "Done"), action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
-            Text(t("Se aplica a todos los juegos. GameBridge debe estar abierto mientras juegas.",
-                   "Applies to all games. GameBridge must be open while you play."))
-                .font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 4)
         }
         .buttonStyle(WellButtonStyle()).toggleStyle(.switch)
-        .padding(20).frame(width: 540)
-        .background(Theme.background)
     }
 }

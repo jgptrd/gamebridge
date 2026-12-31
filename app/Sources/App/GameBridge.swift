@@ -456,6 +456,7 @@ struct GamePage: View {
         }
         .background(Theme.background)
         .task(id: isRunning) { await refreshNetwork() }
+        .onChange(of: game.hud) { _, now in hud = now }   // the overlay changes it too
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refreshNetwork() }
         }
@@ -468,7 +469,8 @@ struct GamePage: View {
         }
         .sheet(item: $info) { InfoSheet(message: $0) { info = nil } }
         .sheet(isPresented: $choosingMetrics) { CounterSheet(monitor: monitor, icon: library.icons[game.id]) { choosingMetrics = false } }
-        .sheet(isPresented: $settingOverlay) { OverlaySheet(overlay: overlay, game: game.id) { settingOverlay = false } }
+        .sheet(isPresented: $settingOverlay) { OverlaySheet(overlay: overlay, game: game.id, icon: library.icons[game.id],
+                                                               counter: Binding(get: { hud }, set: setHud)) { settingOverlay = false } }
         .sheet(isPresented: $showingNotes) { NotesSheet(game: game.id) { showingNotes = false } }
         .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") {}
@@ -539,9 +541,8 @@ struct GamePage: View {
             }
             RowDivider()
             Row(title: t("Overlay del juego", "In-game overlay"),
-                detail: overlay.enabled ? t("\(overlay.shortcut.label) abre tus notas y el estado del Mac sin salir del juego.",
-                                            "\(overlay.shortcut.label) opens your notes and the Mac's status without leaving the game.")
-                                        : t("Notas y estado del Mac sin salir del juego.", "Notes and the Mac's status without leaving the game.")) {
+                detail: overlay.enabled ? t("\(overlay.shortcut.label) lo abre mientras juegas.", "\(overlay.shortcut.label) opens it while you play.")
+                                        : t("Notas, contador y ventilador sin salir del juego.", "Notes, counter and fan without leaving the game.")) {
                 Button(t("Notas", "Notes")) { showingNotes = true }
                 if overlay.enabled { Button(t("Configurar…", "Set up…")) { settingOverlay = true } }
                 Toggle(t("Overlay del juego", "In-game overlay"), isOn: $overlay.enabled).labelsHidden()
@@ -711,9 +712,10 @@ struct GamePage: View {
 
     func play() {
         guard !isRunning else { NSWorkspace.shared.open(game.url); return }
+        // Keeps the app awake, and open without its window, for the shortcut and the pinned notes.
+        let stays = overlay.enabled || !NotesStore.of(game.id).onScreen.isEmpty
         guard hud, !monitor.visible.isEmpty else {
-            // Keeps the app awake, and open without its window, for the shortcut.
-            if overlay.enabled { monitor.begin(game.id, counter: false) }
+            if stays { monitor.begin(game.id, counter: false, native: hud) }
             launch([:])
             return
         }
@@ -722,7 +724,7 @@ struct GamePage: View {
             // If the hook cannot be added, macOS's own counter shows instead of the panel.
             let hook = await capture(scriptProcess("tools/hud.sh", ["hook", "--name", game.id]))
             launching = false
-            if hook.code == 0 || overlay.enabled { monitor.begin(game.id, counter: hook.code == 0) }
+            if hook.code == 0 || stays { monitor.begin(game.id, counter: hook.code == 0, native: hook.code != 0) }
             guard hook.code == 0 else { launch([:]); return }
             launch(monitor.environment)
         }
@@ -763,6 +765,7 @@ struct GamePage: View {
 
     func setHud(_ on: Bool) {
         hud = on
+        monitor.setCounter(on, for: game.id)
         quiet("tools/hud.sh", [on ? "on" : "off"])
     }
 
